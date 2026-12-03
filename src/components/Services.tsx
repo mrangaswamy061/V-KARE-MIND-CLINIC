@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useDynamicData } from "../hooks/useDynamicData";
 import { Service } from "../types";
 import {
@@ -10,9 +10,9 @@ import {
   Moon,
   ArrowRight,
   Sparkles,
-  ChevronLeft,
-  ChevronRight,
   CheckCircle2,
+  Stethoscope,
+  Calendar,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -34,43 +34,228 @@ const EXTRA_CATEGORIES = [
   { id: "orthopedics", label: "Pediatric Orthopedics" },
 ];
 
-const AUTO_SLIDE_MS = 4500;
-
-const ICON_MAP: Record<string, React.ReactNode> = {
-  Brain: <Brain className="w-10 h-10 text-[#087F8C]" />,
-  HeartPulse: <HeartPulse className="w-10 h-10 text-[#2878B9]" />,
-  Baby: <Baby className="w-10 h-10 text-[#087F8C]" />,
-  MessageSquare: <MessageSquare className="w-10 h-10 text-[#2878B9]" />,
-  Activity: <Activity className="w-10 h-10 text-[#2878B9]" />,
-  Moon: <Moon className="w-10 h-10 text-[#087F8C]" />,
-  Sparkles: <Sparkles className="w-10 h-10 text-[#087F8C]" />,
-};
-
-function getIcon(iconName: string) {
-  return ICON_MAP[iconName] ?? <Sparkles className="w-10 h-10 text-[#087F8C]" />;
+interface CategoryTheme {
+  label: string;
+  accentBar: string;
+  iconBg: string;
+  pillBg: string;
+  dotColor: string;
 }
 
-const CATEGORY_LABEL: Record<string, string> = {
-  psychiatry: "Psychiatry & Mood",
-  psychology: "Psychology & Therapy",
-  child: "Child & Adolescent",
-  speech: "Speech & Hearing",
-  orthopedics: "Pediatric Orthopedics",
+const DEFAULT_CATEGORY_THEME: CategoryTheme = {
+  label: "Clinical Specialty",
+  accentBar: "from-[#087F8C] via-[#11a3b3] to-[#2878B9]",
+  iconBg: "from-[#E9F6F3] to-[#D6EFEA] border-[#B8E3DF]/80 text-[#087F8C]",
+  pillBg: "bg-[#E9F6F3] text-[#087F8C] border-[#B8E3DF]/70",
+  dotColor: "bg-[#087F8C]",
 };
 
-const slideVariants = {
-  enter: (dir: number) => ({
-    x: dir > 0 ? 80 : -80,
-    opacity: 0,
-  }),
-  center: {
-    x: 0,
-    opacity: 1,
+const CATEGORY_THEME: Record<string, CategoryTheme> = {
+  psychology: {
+    label: "Psychology & Therapy",
+    accentBar: "from-[#087F8C] via-[#11a3b3] to-[#4191d3]",
+    iconBg: "from-[#E9F6F3] to-[#D4EFEA] border-[#B8E3DF]/80 text-[#087F8C]",
+    pillBg: "bg-[#E9F6F3] text-[#087F8C] border-[#B8E3DF]/70",
+    dotColor: "bg-[#087F8C]",
   },
-  exit: (dir: number) => ({
-    x: dir > 0 ? -80 : 80,
-    opacity: 0,
-  }),
+  psychiatry: {
+    label: "Psychiatry & Medical",
+    accentBar: "from-[#123B66] via-[#2878B9] to-[#4191d3]",
+    iconBg: "from-[#EAF5FC] to-[#D5EBFB] border-[#B9DCF6] text-[#2878B9]",
+    pillBg: "bg-[#EAF5FC] text-[#1D639E] border-[#C6E2F7]",
+    dotColor: "bg-[#2878B9]",
+  },
+  child: {
+    label: "Child & Adolescent",
+    accentBar: "from-[#0F8B99] via-[#11a3b3] to-[#7AD3CB]",
+    iconBg: "from-[#E7F8F9] to-[#D0F0F3] border-[#B2E3E8] text-[#0F8B99]",
+    pillBg: "bg-[#E7F8F9] text-[#0C7480] border-[#BCE6EB]",
+    dotColor: "bg-[#0F8B99]",
+  },
+  speech: {
+    label: "Speech & Hearing",
+    accentBar: "from-[#2878B9] via-[#4191d3] to-[#11a3b3]",
+    iconBg: "from-[#EAF5FC] to-[#D8EEFB] border-[#BCDFF8] text-[#2878B9]",
+    pillBg: "bg-[#EAF5FC] text-[#1D639E] border-[#C6E2F7]",
+    dotColor: "bg-[#2878B9]",
+  },
+  orthopedics: {
+    label: "Pediatric Orthopedics",
+    accentBar: "from-[#123B66] via-[#1c528d] to-[#087F8C]",
+    iconBg: "from-[#ECF2F9] to-[#DBE6F3] border-[#C4D5EA] text-[#123B66]",
+    pillBg: "bg-[#ECF2F9] text-[#123B66] border-[#C8D8EC]",
+    dotColor: "bg-[#123B66]",
+  },
+};
+
+function getCategoryTheme(category: string): CategoryTheme {
+  return CATEGORY_THEME[category] ?? { ...DEFAULT_CATEGORY_THEME, label: category };
+}
+
+const ICON_COMPONENTS: Record<string, React.ComponentType<{ className?: string }>> = {
+  Brain,
+  HeartPulse,
+  Baby,
+  MessageSquare,
+  Activity,
+  Moon,
+  Sparkles,
+  Stethoscope,
+};
+
+function ServiceIcon({ iconName }: { iconName: string }) {
+  const Icon = ICON_COMPONENTS[iconName] ?? Sparkles;
+  return <Icon className="w-6 h-6" />;
+}
+
+interface ServiceCardProps {
+  service: Service;
+  index: number;
+  isHighlighted: boolean;
+  cardRef: (el: HTMLElement | null) => void;
+  onSelectService: (service: Service) => void;
+  onBookService: (serviceName: string) => void;
+}
+
+/**
+ * Modern bento service card displaying clinical summary, focus indicators, and actions.
+ */
+const ServiceCard: React.FC<ServiceCardProps> = ({
+  service,
+  index,
+  isHighlighted,
+  cardRef,
+  onSelectService,
+  onBookService,
+}) => {
+  const theme = getCategoryTheme(service.category);
+  const topSymptoms = (service.symptoms ?? []).slice(0, 3);
+  const visibleHighlights = (service.highlights ?? []).slice(0, 2);
+  const extraHighlightCount = Math.max(0, (service.highlights ?? []).length - 2);
+  const orderLabel = String(index + 1).padStart(2, "0");
+
+  return (
+    <motion.article
+      ref={cardRef}
+      layout
+      initial={{ opacity: 0, y: 14 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, scale: 0.97 }}
+      transition={{ duration: 0.28, delay: Math.min(index * 0.04, 0.2) }}
+      className={`group relative flex flex-col bg-white rounded-[28px] border p-6 sm:p-7 overflow-hidden transition-all duration-300 shadow-soft hover:shadow-card-hover ${
+        isHighlighted
+          ? "border-[#087F8C] ring-2 ring-[#087F8C]/30 shadow-card-hover"
+          : "border-[#D9EAF5] hover:border-[#9CCAE8]"
+      }`}
+    >
+      {/* Top Category Accent Hairline */}
+      <div
+        aria-hidden="true"
+        className={`absolute top-0 inset-x-0 h-[3px] bg-gradient-to-r ${theme.accentBar} opacity-85 group-hover:opacity-100 transition-opacity`}
+      />
+
+      {/* Header Row: Sculpted Icon Tile + Category Pill & Index */}
+      <div className="flex items-start justify-between gap-3 mb-5">
+        <div
+          className={`w-12 h-12 rounded-2xl bg-gradient-to-br border flex items-center justify-center shadow-xs flex-shrink-0 transition-transform duration-300 group-hover:scale-105 ${theme.iconBg}`}
+        >
+          <ServiceIcon iconName={service.iconName} />
+        </div>
+
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full border truncate ${theme.pillBg}`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${theme.dotColor}`} />
+            <span className="truncate">{theme.label}</span>
+          </span>
+          <span className="text-[11px] font-mono font-semibold text-[#123B66]/35 select-none">
+            {orderLabel}
+          </span>
+        </div>
+      </div>
+
+      {/* Title & Summary */}
+      <div className="mb-5">
+        <h3 className="font-serif text-xl sm:text-[1.35rem] font-bold text-[#123B66] leading-snug mb-2 group-hover:text-[#2878B9] transition-colors">
+          {service.title}
+        </h3>
+        <p className="text-[13px] sm:text-sm text-[#425A70] leading-relaxed">
+          {service.shortDesc}
+        </p>
+      </div>
+
+      {/* Structured Clinical Focus Preview */}
+      {(topSymptoms.length > 0 || visibleHighlights.length > 0) && (
+        <div className="rounded-2xl bg-[#F7FBFE] border border-[#E6F1FA] p-4 mb-5 space-y-3">
+          {topSymptoms.length > 0 && (
+            <div>
+              <p className="text-[10px] font-bold tracking-widest uppercase text-[#087F8C] mb-2 flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#087F8C] flex-shrink-0" />
+                <span>Key Focus Areas</span>
+              </p>
+              <ul className="space-y-1.5">
+                {topSymptoms.map((sym) => (
+                  <li
+                    key={sym}
+                    className="flex items-start gap-2 text-xs text-[#26384A]/85 leading-snug"
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full mt-1.5 flex-shrink-0 ${theme.dotColor}`}
+                    />
+                    <span>{sym}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {visibleHighlights.length > 0 && (
+            <div
+              className={`flex flex-wrap items-center gap-1.5 ${
+                topSymptoms.length > 0 ? "pt-2.5 border-t border-[#E6F1FA]" : ""
+              }`}
+            >
+              {visibleHighlights.map((hl) => (
+                <span
+                  key={hl}
+                  className="text-[11px] font-medium bg-white text-[#123B66]/85 px-2.5 py-0.5 rounded-full border border-[#D9EAF5]"
+                >
+                  {hl}
+                </span>
+              ))}
+              {extraHighlightCount > 0 && (
+                <span className="text-[11px] font-semibold text-[#087F8C] px-1.5 py-0.5 whitespace-nowrap">
+                  +{extraHighlightCount} more
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Footer Actions Pinned to Bottom */}
+      <div className="mt-auto pt-4 border-t border-[#EDF5FB] flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={() => onSelectService(service)}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#087F8C] hover:text-[#066570] py-2 cursor-pointer transition-colors group/overview"
+        >
+          <span>Explore Overview</span>
+          <ArrowRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover/overview:translate-x-1" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onBookService(service.title)}
+          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-[#123B66] hover:bg-[#2878B9] text-white text-xs font-semibold shadow-xs transition-colors duration-200 cursor-pointer whitespace-nowrap"
+        >
+          <Calendar className="w-3.5 h-3.5" />
+          <span>Book Visit</span>
+        </button>
+      </div>
+    </motion.article>
+  );
 };
 
 export const Services: React.FC<ServicesProps> = ({
@@ -80,28 +265,21 @@ export const Services: React.FC<ServicesProps> = ({
 }) => {
   const { services } = useDynamicData();
   const [activeCategory, setActiveCategory] = useState<string>("all");
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [direction, setDirection] = useState(1);
-  const [paused, setPaused] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const cardRefs = useRef<Record<string, HTMLElement | null>>({});
 
   const categories = [
     ...BASE_CATEGORIES,
     ...EXTRA_CATEGORIES.filter((extra) => services.some((s) => s.category === extra.id)),
   ];
 
+  const getCategoryCount = (catId: string) =>
+    catId === "all" ? services.length : services.filter((s) => s.category === catId).length;
+
   const filteredServices =
     activeCategory === "all"
       ? services
       : services.filter((s) => s.category === activeCategory);
-
-  const total = filteredServices.length;
-
-  useEffect(() => {
-    if (total > 0 && currentIndex >= total) {
-      setCurrentIndex(0);
-    }
-  }, [total, currentIndex]);
 
   useEffect(() => {
     if (activeCategory !== "all" && !categories.some((c) => c.id === activeCategory)) {
@@ -109,259 +287,148 @@ export const Services: React.FC<ServicesProps> = ({
     }
   }, [activeCategory, services]);
 
-  const goTo = useCallback(
-    (index: number, dir: number) => {
-      if (total <= 0) return;
-      setDirection(dir);
-      setCurrentIndex(((index % total) + total) % total);
-    },
-    [total]
-  );
-
-  const next = useCallback(() => {
-    goTo(currentIndex + 1, 1);
-  }, [currentIndex, goTo]);
-
-  const prev = useCallback(() => {
-    goTo(currentIndex - 1, -1);
-  }, [currentIndex, goTo]);
-
-  // Reset index when category changes
-  useEffect(() => {
-    setDirection(1);
-    setCurrentIndex(0);
-  }, [activeCategory]);
-
-  // Jump directly to a discipline selected from Footer or external trigger
+  // Highlight and bring into view a specific discipline selected from the Footer
   useEffect(() => {
     if (!requestedServiceId) return;
-    const idx = services.findIndex((s) => s.id === requestedServiceId);
-    if (idx >= 0) {
-      setActiveCategory("all");
-      setDirection(1);
-      setCurrentIndex(idx);
-    }
+    const match = services.find((s) => s.id === requestedServiceId);
+    if (!match) return;
+
+    setActiveCategory("all");
+    setHighlightedId(match.id);
+
+    const scrollTimer = window.setTimeout(() => {
+      cardRefs.current[match.id]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 180);
+    const clearHighlightTimer = window.setTimeout(() => {
+      setHighlightedId((curr) => (curr === match.id ? null : curr));
+    }, 3400);
+
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearHighlightTimer);
+    };
   }, [requestedServiceId, services]);
 
-  // Auto-slide
-  useEffect(() => {
-    if (paused || total <= 1) return;
-    timerRef.current = setInterval(() => {
-      setDirection(1);
-      setCurrentIndex((prev) => (prev + 1) % total);
-    }, AUTO_SLIDE_MS);
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-    };
-  }, [paused, total, activeCategory]);
-
-  const service = filteredServices[currentIndex] ?? filteredServices[0];
-  if (!service) return null;
+  if (services.length === 0) return null;
 
   return (
-    <section id="services" className="py-10 sm:py-14 bg-[#E9F6F3]/50 scroll-mt-20 overflow-x-clip">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8">
+    <section
+      id="services"
+      className="relative py-14 sm:py-20 bg-gradient-to-b from-[#F4FAF9] via-[#EFF7FC]/75 to-white scroll-mt-20 overflow-x-clip"
+    >
+      {/* Subtle Ambient Background Glows */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-24 left-1/4 w-96 h-96 rounded-full bg-[#B8E3DF]/25 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute bottom-12 right-1/5 w-80 h-80 rounded-full bg-[#2878B9]/10 blur-3xl"
+      />
+
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
         {/* Section Header */}
-        <div className="text-center max-w-2xl mx-auto mb-5 sm:mb-6">
-          <span className="text-xs font-bold tracking-widest text-[#087F8C] uppercase block mb-1">
+        <div className="text-center max-w-2xl mx-auto mb-7 sm:mb-9">
+          <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/95 border border-[#D9EAF5] shadow-xs text-[11px] font-bold tracking-widest text-[#087F8C] uppercase mb-3">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#087F8C]" />
             Compassionate Clinical Care
           </span>
-          <h2 className="font-serif text-3xl sm:text-4xl font-bold text-[#123B66] tracking-tight mb-2">
+          <h2 className="font-serif text-3xl sm:text-4xl lg:text-[2.6rem] font-bold text-[#123B66] tracking-tight mb-3">
             Our Clinical Services
           </h2>
-          <p className="text-xs sm:text-sm text-[#26384A]/75 leading-relaxed">
-            Evidence-based psychology, psychiatric diagnostics, and therapy delivered with patience, dignity, and scientific precision.
+          <p className="text-xs sm:text-sm text-[#425A70] leading-relaxed">
+            Evidence-based psychology, psychiatric diagnostics, and therapy delivered with patience,
+            dignity, and scientific precision.
           </p>
         </div>
 
-        {/* Category Filter Tabs */}
-        <div className="flex flex-wrap items-center justify-center gap-2 pb-1 mb-5 sm:mb-6">
-          {categories.map((cat) => (
-            <button
-              type="button"
-              key={cat.id}
-              onClick={() => setActiveCategory(cat.id)}
-              className={`px-3.5 py-2 rounded-full text-xs font-semibold transition-all duration-200 whitespace-nowrap cursor-pointer ${
-                activeCategory === cat.id
-                  ? "bg-[#123B66] text-white shadow-xs"
-                  : "bg-white text-[#123B66]/80 hover:bg-[#EAF5FC] hover:text-[#123B66] border border-[#D9EAF5]"
-              }`}
-            >
-              {cat.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Carousel Area */}
-        <div
-          className="relative"
-          onMouseEnter={() => setPaused(true)}
-          onMouseLeave={() => setPaused(false)}
-        >
-          {total > 1 && (
-            <>
-              {/* Desktop/Tablet Side Arrow — Left */}
-              <button
-                type="button"
-                onClick={prev}
-                aria-label="Previous service"
-                className="hidden md:flex absolute -left-5 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-white/95 border border-[#D9EAF5] shadow-md items-center justify-center text-[#123B66] hover:bg-[#2878B9] hover:text-white transition-all duration-200 cursor-pointer"
-              >
-                <ChevronLeft className="w-5 h-5" />
-              </button>
-
-              {/* Desktop/Tablet Side Arrow — Right */}
-              <button
-                type="button"
-                onClick={next}
-                aria-label="Next service"
-                className="hidden md:flex absolute -right-5 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-white/95 border border-[#D9EAF5] shadow-md items-center justify-center text-[#123B66] hover:bg-[#2878B9] hover:text-white transition-all duration-200 cursor-pointer"
-              >
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            </>
-          )}
-
-          {/* Slide Container */}
-          <div className="overflow-hidden rounded-3xl">
-            <AnimatePresence mode="wait" custom={direction}>
-              <motion.div
-                key={service.id + "-" + currentIndex}
-                custom={direction}
-                variants={slideVariants}
-                initial="enter"
-                animate="center"
-                exit="exit"
-                transition={{ duration: 0.38 }}
-                className="bg-white rounded-3xl border border-[#D9EAF5] shadow-card-hover overflow-hidden"
-              >
-                {/* Card Top Banner: Navy & Teal Accent */}
-                <div className="bg-gradient-to-r from-[#123B66] to-[#087F8C] px-6 py-5 sm:px-8 sm:py-6 flex flex-col sm:flex-row items-center sm:items-start gap-4 sm:gap-6">
-                  {/* Icon Card */}
-                  <div className="flex-shrink-0 w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white shadow-md flex items-center justify-center border border-[#B8E3DF]/50">
-                    <div className="[&_svg]:w-8 [&_svg]:h-8 sm:[&_svg]:w-9 sm:[&_svg]:h-9">
-                      {getIcon(service.iconName)}
-                    </div>
-                  </div>
-
-                  <div className="flex-1 text-center sm:text-left">
-                    <span className="inline-block text-[10px] font-bold tracking-widest text-[#B8E3DF] uppercase mb-1">
-                      {CATEGORY_LABEL[service.category] ?? service.category}
-                    </span>
-                    <h3 className="font-serif text-xl sm:text-2xl font-bold text-white leading-tight mb-1.5">
-                      {service.title}
-                    </h3>
-                    <p className="text-xs sm:text-sm text-white/90 leading-relaxed max-w-xl">
-                      {service.shortDesc}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Card Body */}
-                <div className="px-6 py-5 sm:px-8 sm:py-6 bg-white">
-                  {/* Highlights Badges */}
-                  {service.highlights && service.highlights.length > 0 && (
-                    <div className="mb-4">
-                      <p className="text-[10px] font-bold tracking-widest text-[#087F8C] uppercase mb-2 flex items-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-[#087F8C]" />
-                        <span>Clinical Highlights</span>
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        {service.highlights.map((hl) => (
-                          <span
-                            key={hl}
-                            className="text-xs font-semibold bg-[#EAF5FC] text-[#123B66] px-3 py-0.5 rounded-full border border-[#D9EAF5]"
-                          >
-                            {hl}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Symptoms / When to Seek Help */}
-                  {service.symptoms && service.symptoms.length > 0 && (
-                    <div className="mb-4 pb-4 border-b border-[#D9EAF5]">
-                      <p className="text-[10px] font-bold tracking-widest text-[#123B66] uppercase mb-1.5">
-                        Common Indicators Addressed:
-                      </p>
-                      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs text-[#26384A]/80">
-                        {service.symptoms.slice(0, 4).map((sym) => (
-                          <li key={sym} className="flex items-center gap-2">
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#087F8C] flex-shrink-0" />
-                            <span>{sym}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {/* CTA Buttons */}
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => onSelectService(service)}
-                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full border border-[#087F8C] text-[#087F8C] text-xs font-semibold hover:bg-[#E9F6F3] transition-all duration-200 cursor-pointer"
-                    >
-                      <span>Explore Overview</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onBookService(service.title)}
-                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full bg-[#2878B9] hover:bg-[#1f5f93] text-white text-xs font-semibold transition-all duration-200 shadow-xs cursor-pointer"
-                    >
-                      <span>Book Consultation</span>
-                    </button>
-                  </div>
-                </div>
-              </motion.div>
-            </AnimatePresence>
-          </div>
-
-          {/* Controls & Dot Indicators */}
-          <div className="flex items-center justify-center gap-3 mt-4">
-            {total > 1 && (
-              <button
-                type="button"
-                onClick={prev}
-                aria-label="Previous service mobile"
-                className="md:hidden w-9 h-9 rounded-full bg-white border border-[#D9EAF5] shadow-xs flex items-center justify-center text-[#123B66] hover:bg-[#2878B9] hover:text-white transition-colors cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-            )}
-            <div className="flex items-center justify-center gap-2">
-              {filteredServices.map((_, idx) => (
+        {/* Frosted Segmented Category Filter Track */}
+        <div className="flex justify-center mb-8 sm:mb-10">
+          <div
+            role="tablist"
+            aria-label="Filter clinical services by discipline"
+            className="inline-flex flex-wrap items-center justify-center gap-1.5 p-1.5 rounded-2xl sm:rounded-full bg-white/90 backdrop-blur-md border border-[#D9EAF5] shadow-soft"
+          >
+            {categories.map((cat) => {
+              const isActive = activeCategory === cat.id;
+              const count = getCategoryCount(cat.id);
+              return (
                 <button
                   type="button"
-                  key={idx}
-                  aria-label={`Go to slide ${idx + 1}`}
-                  onClick={() => goTo(idx, idx > currentIndex ? 1 : -1)}
-                  className={`rounded-full transition-all duration-300 cursor-pointer ${
-                    idx === currentIndex
-                      ? "w-7 h-2 bg-[#2878B9]"
-                      : "w-2 h-2 bg-[#D9EAF5] hover:bg-[#087F8C]/40"
+                  role="tab"
+                  aria-selected={isActive}
+                  key={cat.id}
+                  onClick={() => setActiveCategory(cat.id)}
+                  className={`relative px-3.5 sm:px-4 py-2 rounded-xl sm:rounded-full text-xs font-semibold transition-colors duration-200 whitespace-nowrap cursor-pointer inline-flex items-center gap-2 ${
+                    isActive ? "text-white" : "text-[#123B66]/80 hover:text-[#123B66]"
                   }`}
-                />
-              ))}
+                >
+                  {isActive && (
+                    <motion.span
+                      layoutId="servicesActiveTab"
+                      transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                      className="absolute inset-0 rounded-xl sm:rounded-full bg-gradient-to-r from-[#123B66] to-[#087F8C] shadow-xs"
+                    />
+                  )}
+                  <span className="relative z-10">{cat.label}</span>
+                  <span
+                    className={`relative z-10 text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                      isActive
+                        ? "bg-white/20 text-white"
+                        : "bg-[#EAF5FC] text-[#2878B9]"
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Modern Bento Grid of Clinical Services */}
+        <motion.div layout className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-7">
+          <AnimatePresence mode="popLayout">
+            {filteredServices.map((service, idx) => (
+              <ServiceCard
+                key={service.id}
+                service={service}
+                index={idx}
+                isHighlighted={highlightedId === service.id}
+                cardRef={(el) => {
+                  cardRefs.current[service.id] = el;
+                }}
+                onSelectService={onSelectService}
+                onBookService={onBookService}
+              />
+            ))}
+          </AnimatePresence>
+        </motion.div>
+
+        {/* Bottom Clinical Guidance Bar */}
+        <div className="mt-8 sm:mt-10 rounded-3xl bg-white/95 backdrop-blur-sm border border-[#D9EAF5] shadow-soft p-5 sm:px-7 sm:py-5 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 text-center sm:text-left">
+            <div className="hidden sm:flex w-11 h-11 rounded-2xl bg-gradient-to-br from-[#EAF5FC] to-[#E9F6F3] border border-[#D9EAF5] items-center justify-center text-[#087F8C] flex-shrink-0">
+              <Stethoscope className="w-5 h-5" />
             </div>
-            {total > 1 && (
-              <button
-                type="button"
-                onClick={next}
-                aria-label="Next service mobile"
-                className="md:hidden w-9 h-9 rounded-full bg-white border border-[#D9EAF5] shadow-xs flex items-center justify-center text-[#123B66] hover:bg-[#2878B9] hover:text-white transition-colors cursor-pointer"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            )}
+            <div>
+              <h3 className="font-serif text-base sm:text-lg font-bold text-[#123B66]">
+                Not sure which consultation fits best?
+              </h3>
+              <p className="text-xs text-[#425A70] mt-0.5">
+                Share your concerns during booking and our specialists will guide you to the right care plan.
+              </p>
+            </div>
           </div>
 
-          {/* Slide counter */}
-          <p className="text-center text-xs text-[#26384A]/50 mt-1.5 select-none font-medium">
-            Service {currentIndex + 1} of {total}
-          </p>
+          <button
+            type="button"
+            onClick={() => onBookService("")}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#2878B9] hover:bg-[#1f5f93] text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer whitespace-nowrap flex-shrink-0"
+          >
+            <span>Book Guidance Visit</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
     </section>
