@@ -4,7 +4,7 @@ import {
   jsonResponse,
   errorResponse,
   isStaffAuthorized,
-} from "./_db";
+} from "./_db.js";
 
 export async function POST(request: Request) {
   if (!isStaffAuthorized(request)) {

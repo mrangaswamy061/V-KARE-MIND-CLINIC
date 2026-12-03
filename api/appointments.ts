@@ -4,8 +4,8 @@ import {
   jsonResponse,
   errorResponse,
   isStaffAuthorized,
-} from "./_db";
-import { formatApptRef, formatPatientId } from "../src/services/appointmentService";
+} from "./_db.js";
+import { formatApptRef, formatPatientId } from "../src/services/appointmentService.js";
 
 export async function GET(request: Request) {
   if (!isStaffAuthorized(request)) {

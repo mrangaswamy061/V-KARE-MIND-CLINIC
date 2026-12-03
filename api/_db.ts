@@ -5,7 +5,7 @@ import {
   DEFAULT_COMMUNITY_PROGRAMS,
   DEFAULT_AWARENESS_VIDEOS,
   DEFAULT_AWARENESS_BLOGS,
-} from "../src/data/clinicData";
+} from "../src/data/clinicData.js";
 import type { DoctorPaymentSettings, SessionTypeFee } from "../src/types";
 
 export const DEFAULT_SESSION_FEES: SessionTypeFee[] = [

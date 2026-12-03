@@ -4,7 +4,7 @@ import {
   jsonResponse,
   errorResponse,
   isStaffAuthorized,
-} from "./_db";
+} from "./_db.js";
 import type { PaymentRequest, PaymentTransaction, DoctorPaymentSettings } from "../src/types";
 
 export async function GET(request: Request) {
