@@ -34,6 +34,7 @@ import {
 } from "../services/paymentService";
 import { decodeAndCompressUploadedQr } from "../utils/qrUtils";
 import { handleDesktopSmsClick } from "../services/appointmentService";
+import { apiJson, setStaffPass } from "../services/clinicApi";
 
 interface DoctorPortalProps {
   isOpen: boolean;
@@ -139,6 +140,22 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
   }, [currentDoctor.id, currentDoctor.name]);
 
   // Load appointments & requests
+  const syncFromServer = async () => {
+    try {
+      const [aptPayload] = await Promise.all([
+        apiJson<{ ok: boolean; appointments?: any[] }>("/api/appointments"),
+        paymentService.syncAllFromServer(),
+      ]);
+      if (aptPayload?.ok && Array.isArray(aptPayload.appointments)) {
+        localStorage.setItem("vkare_appointments", JSON.stringify(aptPayload.appointments));
+      }
+      refreshData();
+      syncSettingsState();
+    } catch {
+      // ignore if offline or unauthenticated
+    }
+  };
+
   const refreshData = () => {
     // Load pure appointments from localStorage, purging any legacy demo entries and normalizing id/refId
     const rawApts = JSON.parse(localStorage.getItem("vkare_appointments") || "[]");
@@ -183,6 +200,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
       setAuthError("");
       if (isAuth) {
         refreshData();
+        void syncFromServer();
       }
     }
     const handleUpdate = () => {
@@ -206,11 +224,14 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
 
   const handleVerifyPassword = (e: React.FormEvent) => {
     e.preventDefault();
-    if (passwordInput.trim().toUpperCase() === "PSYCHOLOGY") {
+    const cleanPass = passwordInput.trim().toUpperCase();
+    if (cleanPass === "PSYCHOLOGY") {
       sessionStorage.setItem("vkare_doctor_auth", "true");
+      setStaffPass(cleanPass);
       setIsAuthenticated(true);
       setAuthError("");
       refreshData();
+      void syncFromServer();
     } else {
       setAuthError("Unauthorized access. Invalid staff authorization code.");
     }
@@ -325,7 +346,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
         paymentEnabled,
         updatedAt: new Date().toISOString(),
       };
-      const savedOk = paymentService.saveDoctorSettings(updated);
+      const savedOk = await paymentService.saveDoctorSettingsAsync(updated);
       setSettings(updated);
 
       if (processed.decodedUpi) {
@@ -341,7 +362,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
           ok: false,
           message: savedOk
             ? "QR image uploaded & saved. Could not auto-read UPI ID from this image — please also enter your UPI ID so fixed-amount QR & PhonePe/GPay links work."
-            : "QR image uploaded for preview, but browser storage is full. Please also enter your UPI ID above.",
+            : "QR image uploaded for preview, but storage is tight. Please also enter your UPI ID above.",
         });
         setNotificationToast("Uploaded QR image saved. Verify your UPI ID above for fixed-fee UPI links.");
       }
@@ -353,7 +374,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
     }
   };
 
-  const handleRemoveUploadedQr = () => {
+  const handleRemoveUploadedQr = async () => {
     setUploadedQrImage("");
     setQrDecodeStatus(null);
     const updated: DoctorPaymentSettings = {
@@ -368,7 +389,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
       paymentEnabled,
       updatedAt: new Date().toISOString(),
     };
-    paymentService.saveDoctorSettings(updated);
+    await paymentService.saveDoctorSettingsAsync(updated);
     setSettings(updated);
     setNotificationToast("Removed uploaded QR image.");
   };
@@ -393,7 +414,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
     );
   };
 
-  const handleSaveSettings = (e: React.FormEvent) => {
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     const feeToSave = Math.max(1, Number(baseFeeInput) || 800);
     setBaseFeeInput(String(feeToSave));
@@ -410,7 +431,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
       paymentEnabled,
       updatedAt: new Date().toISOString(),
     };
-    paymentService.saveDoctorSettings(updated);
+    await paymentService.saveDoctorSettingsAsync(updated);
     setSettings(updated);
     setSaveToast(true);
     setNotificationToast(
@@ -453,7 +474,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
     setCustomSessionType(apt.consultationType || "In-Person (Clinic Visit)");
   };
 
-  const handleSendPaymentRequest = () => {
+  const handleSendPaymentRequest = async () => {
     if (!selectedAptForPayment) return;
 
     const amountVal = Math.round(Number(customAmountInput) * 100) / 100;
@@ -479,7 +500,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
       selectedAptForPayment.patientId ||
       `VK-P${selectedAptForPayment.phone.replace(/[^0-9]/g, "").slice(-3) || "001"}`;
 
-    const newReq = paymentService.createRequest({
+    const newReq = await paymentService.createRequestAsync({
       sessionId: `SES-${selectedAptForPayment.id}`,
       appointmentId: selectedAptForPayment.id,
       doctorId: currentDoctor.id,
@@ -497,7 +518,27 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
       initialStatus: "Payment Requested",
     });
 
-    // Update session status in appointments list
+    const aptUpdates = {
+      sessionStatus: "Completed",
+      paymentStatus: "Payment Requested",
+      paymentId: newReq.paymentId,
+      consultationFee: amountVal,
+      doctorNotes: customNotes.trim() || selectedAptForPayment.doctorNotes,
+    };
+
+    // Persist appointment session completion to live database + local cache
+    try {
+      await apiJson("/api/appointments", {
+        method: "PATCH",
+        body: JSON.stringify({
+          id: selectedAptForPayment.id,
+          updates: aptUpdates,
+        }),
+      });
+    } catch {
+      // keep local cache update even if offline
+    }
+
     try {
       const raw = localStorage.getItem("vkare_appointments");
       if (raw) {
@@ -505,14 +546,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
         if (Array.isArray(apts)) {
           const updatedApts = apts.map((a: any) => {
             if (a.id === selectedAptForPayment.id || a.refId === selectedAptForPayment.id) {
-              return {
-                ...a,
-                sessionStatus: "Completed",
-                paymentStatus: "Payment Requested",
-                paymentId: newReq.paymentId,
-                consultationFee: amountVal,
-                doctorNotes: customNotes.trim() || a.doctorNotes,
-              };
+              return { ...a, ...aptUpdates };
             }
             return a;
           });
@@ -1162,8 +1196,8 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
                                     <>
                                       <button
                                         type="button"
-                                        onClick={() => {
-                                          paymentService.verifyPayment(req.paymentId, currentDoctor.name);
+                                        onClick={async () => {
+                                          await paymentService.verifyPaymentAsync(req.paymentId, currentDoctor.name);
                                           setNotificationToast(`Payment ${req.paymentId} verified successfully!`);
                                           refreshData();
                                         }}
@@ -1173,10 +1207,10 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() => {
+                                        onClick={async () => {
                                           const reason = window.prompt("Reason for rejection:");
                                           if (reason) {
-                                            paymentService.rejectPayment(req.paymentId, currentDoctor.name, reason);
+                                            await paymentService.rejectPaymentAsync(req.paymentId, currentDoctor.name, reason);
                                             setNotificationToast(`Payment ${req.paymentId} marked as rejected.`);
                                             refreshData();
                                           }

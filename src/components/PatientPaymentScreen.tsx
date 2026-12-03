@@ -86,6 +86,9 @@ export const PatientPaymentScreen: React.FC<PatientPaymentScreenProps> = ({
 
   useEffect(() => {
     refresh();
+    void paymentService.fetchRequestByIdFromServer(paymentId).then((serverReq) => {
+      if (serverReq) refresh();
+    });
     const handleUpdate = () => refresh();
     window.addEventListener("vkare_payments_updated", handleUpdate);
     window.addEventListener("storage", handleUpdate);
@@ -282,7 +285,7 @@ export const PatientPaymentScreen: React.FC<PatientPaymentScreenProps> = ({
     }
   };
 
-  const handleSubmitProof = (e: React.FormEvent) => {
+  const handleSubmitProof = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError("");
     const cleanRef = upiRefInput.trim();
@@ -295,7 +298,7 @@ export const PatientPaymentScreen: React.FC<PatientPaymentScreenProps> = ({
       return;
     }
 
-    paymentService.submitPaymentProof(request.paymentId, cleanRef, screenshotData, notesInput);
+    await paymentService.submitPaymentProofAsync(request.paymentId, cleanRef, screenshotData, notesInput);
     setSubmitSuccess(true);
     refresh();
   };

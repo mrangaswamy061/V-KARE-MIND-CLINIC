@@ -1,6 +1,7 @@
 import React from "react";
 import { Phone, Mail, MapPin, Clock, ArrowUp, MessageSquare, Lock, Instagram, Star, Globe } from "lucide-react";
 import { CLINIC_INFO } from "../data/clinicData";
+import { useDynamicData } from "../hooks/useDynamicData";
 
 interface FooterProps {
   onOpenAdmin?: () => void;
@@ -18,16 +19,8 @@ const FOOTER_NAV_LINKS = [
   { label: "Book Appointment", href: "#contact" },
 ];
 
-const FOOTER_DISCIPLINES = [
-  { id: "psychological-assessment", label: "Psychological Assessment" },
-  { id: "individual-counselling", label: "Individual Counselling" },
-  { id: "mental-health-support", label: "Mental Health Support" },
-  { id: "behavioural-therapy", label: "Behavioural Therapy (CBT)" },
-  { id: "stress-anxiety-management", label: "Stress & Anxiety Management" },
-  { id: "child-adolescent-support", label: "Child & Adolescent Support" },
-];
-
 export const Footer: React.FC<FooterProps> = ({ onOpenAdmin, onSelectServiceById }) => {
+  const { services } = useDynamicData();
   const copyrightYear = Math.max(2026, new Date().getFullYear());
 
   const scrollToTop = () => {
@@ -159,19 +152,19 @@ export const Footer: React.FC<FooterProps> = ({ onOpenAdmin, onSelectServiceById
           <div className="lg:col-span-3 space-y-3">
             <h3 className="font-serif font-bold text-sm text-white">Clinical Disciplines</h3>
             <ul className="space-y-2 text-xs text-white/75">
-              {FOOTER_DISCIPLINES.map((disc) => (
-                <li key={disc.id}>
+              {services.map((svc) => (
+                <li key={svc.id}>
                   <a
                     href="#services"
                     onClick={(e) => {
                       if (onSelectServiceById) {
                         e.preventDefault();
-                        onSelectServiceById(disc.id);
+                        onSelectServiceById(svc.id);
                       }
                     }}
                     className="hover:text-[#B8E3DF] transition-colors inline-block py-0.5 text-left"
                   >
-                    {disc.label}
+                    {svc.title}
                   </a>
                 </li>
               ))}

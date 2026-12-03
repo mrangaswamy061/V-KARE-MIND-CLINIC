@@ -43,6 +43,7 @@ import { Doctor, Service, CommunityProgram, AwarenessVideo, AwarenessBlog, Payme
 import { paymentService } from "../services/paymentService";
 import { compressImageFile } from "../utils/qrUtils";
 import { clearPatientDataOnly } from "../utils/handoverStorage";
+import { apiJson, setStaffPass, clearStaffPass } from "../services/clinicApi";
 import {
   formatApptRef,
   getNextApptRef,
@@ -163,7 +164,8 @@ const getInitialAuth = () => {
     const isAuth = localStorage.getItem("vkare_admin_auth") === "true";
     const lockRaw = localStorage.getItem("vkare_admin_lock");
     const mySessionId = sessionStorage.getItem("vkare_admin_session_id");
-    if (isAuth && lockRaw && mySessionId) {
+    const hasPass = Boolean(sessionStorage.getItem("vkare_staff_pass"));
+    if (isAuth && lockRaw && mySessionId && hasPass) {
       const lock = JSON.parse(lockRaw);
       if (lock.sessionId === mySessionId && Date.now() - lock.lastActive < 60000) {
         return true;
@@ -259,7 +261,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     savePrograms,
     saveVideos,
     saveBlogs,
+    refreshContent,
   } = useDynamicData();
+
+  const [isSavingContent, setIsSavingContent] = useState(false);
 
   // Doctor modal state
   const [showDoctorModal, setShowDoctorModal] = useState(false);
@@ -271,6 +276,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [showServiceModal, setShowServiceModal] = useState(false);
   const [editingService, setEditingService] = useState<Service | null>(null);
   const [serviceForm, setServiceForm] = useState<Omit<Service, "id">>(BLANK_SERVICE);
+  const [serviceFormError, setServiceFormError] = useState("");
   // For textarea comma-separated fields
   const [symptomsText, setSymptomsText] = useState("");
   const [treatmentsText, setTreatmentsText] = useState("");
@@ -483,14 +489,41 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     return list;
   };
 
+  const syncServerData = async () => {
+    try {
+      const [aptRes] = await Promise.all([
+        apiJson<{ ok: boolean; appointments?: AppointmentRecord[]; patients?: PatientRecord[] }>("/api/appointments"),
+        paymentService.syncAllFromServer(),
+        refreshContent(),
+      ]);
+
+      if (aptRes?.ok && Array.isArray(aptRes.appointments)) {
+        localStorage.setItem("vkare_appointments", JSON.stringify(aptRes.appointments));
+        setAppointments(aptRes.appointments);
+        if (Array.isArray(aptRes.patients) && aptRes.patients.length > 0) {
+          localStorage.setItem("vkare_registered_patients", JSON.stringify(aptRes.patients));
+          setPatients(aptRes.patients);
+        } else {
+          refreshPatients(aptRes.appointments);
+        }
+      } else {
+        const localApts = refreshAppointments();
+        refreshPatients(localApts);
+      }
+      refreshPayments();
+    } catch {
+      const apts = refreshAppointments();
+      refreshPayments();
+      refreshPatients(apts);
+    }
+  };
+
   // Comprehensive Refresh Handler for the Refresh Button
-  const handleRefreshAll = () => {
+  const handleRefreshAll = async () => {
     setIsRefreshing(true);
-    const updatedApts = refreshAppointments();
-    refreshPayments();
-    refreshPatients(updatedApts);
-    setRefreshToast("All clinic records refreshed and synchronized with live data.");
-    setTimeout(() => setIsRefreshing(false), 600);
+    await syncServerData();
+    setRefreshToast("All clinic records and website content synced with live database.");
+    setIsRefreshing(false);
     setTimeout(() => setRefreshToast(""), 3000);
   };
 
@@ -499,6 +532,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       const apts = refreshAppointments();
       refreshPayments();
       refreshPatients(apts);
+      if (isAuthenticated) {
+        void syncServerData();
+      }
     }
     const handleSync = () => {
       const apts = refreshAppointments();
@@ -515,7 +551,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       window.removeEventListener("vkare_appointments_updated", handleSync);
       window.removeEventListener("storage", handleSync);
     };
-  }, [isOpen]);
+  }, [isOpen, isAuthenticated]);
 
   // Periodic check if another admin is active
   useEffect(() => {
@@ -658,6 +694,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     };
     localStorage.setItem("vkare_admin_lock", JSON.stringify(lockData));
     localStorage.setItem("vkare_admin_auth", "true");
+    setStaffPass(password.trim().toUpperCase());
 
     setIsAuthenticated(true);
     setIsBlockedByOtherAdmin(false);
@@ -665,12 +702,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setLoginError("");
     setAdminName("");
     setPassword("");
-    const apts = refreshAppointments();
-    refreshPayments();
-    refreshPatients(apts);
+    void syncServerData();
   };
 
-  const handleClearPatientDataOnly = () => {
+  const handleClearPatientDataOnly = async () => {
     if (
       !window.confirm(
         "Remove all Appointments, Registered Patients, and Payment Requests/Transactions?\n\nClinical Services, Doctors, Community Programs, Awareness Hub content, and Doctor Fee/QR settings will NOT be erased."
@@ -678,11 +713,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     ) {
       return;
     }
+    try {
+      await apiJson("/api/handover-clear", { method: "POST" });
+    } catch (err: any) {
+      showToast(err?.message || "Could not clear cloud records — please check connection.", 4500);
+      return;
+    }
     clearPatientDataOnly();
     setAppointments([]);
     setPatients([]);
     setPaymentRequests([]);
-    showToast("All patient, appointment, and payment records cleared. Services and clinic data preserved.");
+    showToast("All patient, appointment, and payment records cleared across live database. Services and clinic data preserved.");
   };
 
   const handleLogout = () => {
@@ -700,48 +741,76 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
     localStorage.removeItem("vkare_admin_auth");
     sessionStorage.removeItem("vkare_admin_session_id");
+    clearStaffPass();
     setIsAuthenticated(false);
   };
 
-  const updateStatus = (id: string, status: "Pending" | "Confirmed" | "Completed" | "Cancelled") => {
+  const updateStatus = async (id: string, status: "Pending" | "Confirmed" | "Completed" | "Cancelled") => {
     const updated = appointments.map((a) => (a.id === id || a.refId === id ? { ...a, status } : a));
     setAppointments(updated);
     localStorage.setItem("vkare_appointments", JSON.stringify(updated));
     refreshPatients(updated);
     window.dispatchEvent(new CustomEvent("vkare_appointments_updated"));
-    setRefreshToast(`Appointment ${id} status updated to: ${status}`);
+    try {
+      await apiJson("/api/appointments", {
+        method: "PATCH",
+        body: JSON.stringify({ id, updates: { status } }),
+      });
+      setRefreshToast(`Appointment ${id} status updated to: ${status}`);
+    } catch {
+      setRefreshToast(`Updated locally; server sync pending for ${id}.`);
+    }
     setTimeout(() => setRefreshToast(""), 3500);
   };
 
   const handleApproveAppointment = (apt: AppointmentRecord) => {
-    updateStatus(apt.id, "Confirmed");
+    void updateStatus(apt.id, "Confirmed");
     setApprovedAppointmentForConfirmation({ ...apt, status: "Confirmed" });
   };
 
-  const handleCreateAppointment = (e: React.FormEvent) => {
+  const handleCreateAppointment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newApt.patientName || !newApt.phone) return;
 
-    const { refId } = getNextApptRef(newApt.date);
-    const patientId = getOrRegisterPatientId(newApt.patientName, newApt.phone, {
-      service: newApt.department,
-      date: newApt.date,
-      message: newApt.message,
-      age: newApt.age,
-      gender: newApt.gender,
-      parentName: newApt.parentName,
-    });
+    let refId = "";
+    let patientId = "";
+    let record: AppointmentRecord;
 
-    const record: AppointmentRecord = {
-      id: refId,
-      refId,
-      patientId,
-      ...newApt,
-      status: "Pending",
-      createdAt: new Date().toISOString(),
-    };
+    try {
+      const res = await apiJson<{
+        ok: boolean;
+        refId: string;
+        patientId: string;
+        appointment: AppointmentRecord;
+      }>("/api/appointments", {
+        method: "POST",
+        body: JSON.stringify({ ...newApt, status: "Pending" }),
+      });
+      refId = res.refId;
+      patientId = res.patientId;
+      record = res.appointment;
+    } catch {
+      const localRef = getNextApptRef(newApt.date);
+      refId = localRef.refId;
+      patientId = getOrRegisterPatientId(newApt.patientName, newApt.phone, {
+        service: newApt.department,
+        date: newApt.date,
+        message: newApt.message,
+        age: newApt.age,
+        gender: newApt.gender,
+        parentName: newApt.parentName,
+      });
+      record = {
+        id: refId,
+        refId,
+        patientId,
+        ...newApt,
+        status: "Pending",
+        createdAt: new Date().toISOString(),
+      };
+    }
 
-    const updated = [...appointments, record];
+    const updated = [record, ...appointments.filter((a) => a.id !== record.id)];
     setAppointments(updated);
     localStorage.setItem("vkare_appointments", JSON.stringify(updated));
     refreshPatients(updated);
@@ -755,8 +824,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       gender: "Male",
       parentName: "",
       phone: "",
-      doctor: DOCTORS[0].name,
-      department: DOCTORS[0].department,
+      doctor: doctors[0]?.name || DOCTORS[0].name,
+      department: doctors[0]?.department || DOCTORS[0].department,
       date: new Date().toISOString().split("T")[0],
       timeSlot: "11:00 AM - 12:00 PM",
       consultationType: "In-Person (Clinic Visit)",
@@ -793,17 +862,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   };
 
   // ─── Payment Management Handlers ─────────────────────────────────────────────
-  const handleVerifyPayment = (paymentId: string) => {
-    paymentService.verifyPayment(paymentId, "Administrator");
+  const handleVerifyPayment = async (paymentId: string) => {
+    await paymentService.verifyPaymentAsync(paymentId, "Administrator");
     refreshPayments();
     setPaymentSuccessToast("Payment verified successfully!");
     setTimeout(() => setPaymentSuccessToast(""), 3000);
   };
 
-  const handleRejectPayment = (paymentId: string) => {
+  const handleRejectPayment = async (paymentId: string) => {
     const reason = window.prompt("Reason for rejecting payment (e.g. UTR mismatch):");
     if (!reason) return;
-    paymentService.rejectPayment(paymentId, "Administrator", reason);
+    await paymentService.rejectPaymentAsync(paymentId, "Administrator", reason);
     refreshPayments();
     setPaymentSuccessToast("Payment marked as rejected.");
     setTimeout(() => setPaymentSuccessToast(""), 3000);
@@ -961,7 +1030,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setShowDoctorModal(true);
   };
 
-  const handleSaveDoctor = (e: React.FormEvent) => {
+  const handleSaveDoctor = async (e: React.FormEvent) => {
     e.preventDefault();
     setDoctorFormError("");
 
@@ -997,34 +1066,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         doctorForm.consultationModes.length > 0 ? doctorForm.consultationModes : ["in-person"],
     };
 
-    if (editingDoctor) {
-      const updated = doctors.map((d) =>
-        d.id === editingDoctor.id ? { ...d, ...normalizedDoctor } : d
-      );
-      if (!saveDoctors(updated)) {
-        setDoctorFormError("Browser storage is full. Please use a smaller photo or remove old entries.");
-        return;
+    setIsSavingContent(true);
+    try {
+      if (editingDoctor) {
+        const updated = doctors.map((d) =>
+          d.id === editingDoctor.id ? { ...d, ...normalizedDoctor } : d
+        );
+        const res = await saveDoctors(updated);
+        if (!res.ok) {
+          setDoctorFormError(res.error || "Could not publish doctor update.");
+          return;
+        }
+        showToast(`Updated profile for ${trimmedName} live on website.`);
+      } else {
+        const newDoc: Doctor = {
+          id: `doc-${Date.now()}`,
+          ...normalizedDoctor,
+        };
+        const res = await saveDoctors([...doctors, newDoc]);
+        if (!res.ok) {
+          setDoctorFormError(res.error || "Could not add doctor to live website.");
+          return;
+        }
+        const newSettings = paymentService.getDoctorSettings(newDoc.id);
+        await paymentService.saveDoctorSettingsAsync({ ...newSettings, doctorName: newDoc.name });
+        showToast(`Added ${trimmedName} live to clinic doctors.`);
       }
-      showToast(`Updated profile for ${trimmedName}.`);
-    } else {
-      const newDoc: Doctor = {
-        id: `doc-${Date.now()}`,
-        ...normalizedDoctor,
-      };
-      if (!saveDoctors([...doctors, newDoc])) {
-        setDoctorFormError("Browser storage is full. Please use a smaller photo or remove old entries.");
-        return;
-      }
-      paymentService.getDoctorSettings(newDoc.id);
-      showToast(`Added ${trimmedName} to clinic doctors.`);
+      setShowDoctorModal(false);
+    } finally {
+      setIsSavingContent(false);
     }
-    setShowDoctorModal(false);
   };
 
-  const handleDeleteDoctor = (id: string) => {
+  const handleDeleteDoctor = async (id: string) => {
     if (!window.confirm("Are you sure you want to remove this doctor?")) return;
-    saveDoctors(doctors.filter((d) => d.id !== id));
-    showToast("Doctor removed from roster.");
+    const res = await saveDoctors(doctors.filter((d) => d.id !== id));
+    showToast(res.ok ? "Doctor removed live from website." : res.error || "Could not remove doctor.", 4500);
   };
 
   const toggleDoctorMode = (mode: "in-person" | "video") => {
@@ -1038,6 +1115,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const openAddService = () => {
     setEditingService(null);
     setServiceForm(BLANK_SERVICE);
+    setServiceFormError("");
     setSymptomsText("");
     setTreatmentsText("");
     setHighlightsText("");
@@ -1046,6 +1124,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const openEditService = (svc: Service) => {
     setEditingService(svc);
+    setServiceFormError("");
     setServiceForm({
       title: svc.title,
       category: svc.category,
@@ -1062,8 +1141,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setShowServiceModal(true);
   };
 
-  const handleSaveService = (e: React.FormEvent) => {
+  const handleSaveService = async (e: React.FormEvent) => {
     e.preventDefault();
+    setServiceFormError("");
+
+    const trimmedTitle = serviceForm.title.trim();
+    if (!trimmedTitle) {
+      setServiceFormError("Please enter a service title.");
+      return;
+    }
+
     const symptomsArr = symptomsText
       .split("\n")
       .map((s) => s.trim())
@@ -1077,38 +1164,53 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       .map((s) => s.trim())
       .filter(Boolean);
 
-    if (editingService) {
-      const updated = services.map((s) =>
-        s.id === editingService.id
-          ? { ...s, ...serviceForm, symptoms: symptomsArr, treatments: treatmentsArr, highlights: highlightsArr }
-          : s
-      );
-      if (!saveServices(updated)) {
-        showToast("Could not save service — browser storage limit reached.");
-        return;
+    const normalizedService: Omit<Service, "id"> = {
+      ...serviceForm,
+      title: trimmedTitle,
+      shortDesc: serviceForm.shortDesc.trim() || `${trimmedTitle} care at V-KARE Mind & Brain Clinic.`,
+      fullDesc:
+        serviceForm.fullDesc.trim() ||
+        serviceForm.shortDesc.trim() ||
+        `${trimmedTitle} evaluation, personalized therapy, and clinical follow-up at V-KARE Mind & Brain Clinic.`,
+      symptoms: symptomsArr,
+      treatments: treatmentsArr,
+      highlights: highlightsArr,
+    };
+
+    setIsSavingContent(true);
+    try {
+      if (editingService) {
+        const updated = services.map((s) =>
+          s.id === editingService.id ? { ...s, ...normalizedService } : s
+        );
+        const res = await saveServices(updated);
+        if (!res.ok) {
+          setServiceFormError(res.error || "Could not publish service update.");
+          return;
+        }
+        showToast(`Updated service "${trimmedTitle}" live on website.`);
+      } else {
+        const newSvc: Service = {
+          id: `svc-${Date.now()}`,
+          ...normalizedService,
+        };
+        const res = await saveServices([...services, newSvc]);
+        if (!res.ok) {
+          setServiceFormError(res.error || "Could not publish new service.");
+          return;
+        }
+        showToast(`Added "${trimmedTitle}" live to website services.`);
       }
-      showToast(`Updated service: ${serviceForm.title}.`);
-    } else {
-      const newSvc: Service = {
-        id: `svc-${Date.now()}`,
-        ...serviceForm,
-        symptoms: symptomsArr,
-        treatments: treatmentsArr,
-        highlights: highlightsArr,
-      };
-      if (!saveServices([...services, newSvc])) {
-        showToast("Could not save service — browser storage limit reached.");
-        return;
-      }
-      showToast(`Added new service: ${serviceForm.title}.`);
+      setShowServiceModal(false);
+    } finally {
+      setIsSavingContent(false);
     }
-    setShowServiceModal(false);
   };
 
-  const handleDeleteService = (id: string) => {
+  const handleDeleteService = async (id: string) => {
     if (!window.confirm("Are you sure you want to remove this service?")) return;
-    saveServices(services.filter((s) => s.id !== id));
-    showToast("Clinical service removed.");
+    const res = await saveServices(services.filter((s) => s.id !== id));
+    showToast(res.ok ? "Clinical service removed live." : res.error || "Could not remove service.", 4500);
   };
 
   // ─── Community Programs CRUD ───────────────────────────────────────────────
@@ -1152,7 +1254,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setShowProgramModal(true);
   };
 
-  const handleSaveProgram = (e: React.FormEvent) => {
+  const handleSaveProgram = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanProgram: Omit<CommunityProgram, "id"> = {
       ...programForm,
@@ -1167,33 +1269,41 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       showToast("Please enter a program title.");
       return;
     }
-    if (editingProgram) {
-      const updated = programs.map((p) =>
-        p.id === editingProgram.id ? { ...p, ...cleanProgram } : p
-      );
-      if (!savePrograms(updated)) {
-        showToast("Browser storage is full for photos. Please use a smaller photo or remove unused media.", 5000);
-        return;
+
+    setIsSavingContent(true);
+    try {
+      if (editingProgram) {
+        const updated = programs.map((p) =>
+          p.id === editingProgram.id ? { ...p, ...cleanProgram } : p
+        );
+        const res = await savePrograms(updated);
+        if (!res.ok) {
+          showToast(res.error || "Could not save program to live database.", 5000);
+          return;
+        }
+        showToast(`Updated community program live: ${cleanProgram.title}.`);
+      } else {
+        const newProg: CommunityProgram = {
+          id: `prog-${Date.now()}`,
+          ...cleanProgram,
+        };
+        const res = await savePrograms([...programs, newProg]);
+        if (!res.ok) {
+          showToast(res.error || "Could not publish program to live database.", 5000);
+          return;
+        }
+        showToast(`Added community program live: ${cleanProgram.title}.`);
       }
-      showToast(`Updated community program: ${cleanProgram.title}.`);
-    } else {
-      const newProg: CommunityProgram = {
-        id: `prog-${Date.now()}`,
-        ...cleanProgram,
-      };
-      if (!savePrograms([...programs, newProg])) {
-        showToast("Browser storage is full for photos. Please use a smaller photo or remove unused media.", 5000);
-        return;
-      }
-      showToast(`Added community program: ${cleanProgram.title}.`);
+      setShowProgramModal(false);
+    } finally {
+      setIsSavingContent(false);
     }
-    setShowProgramModal(false);
   };
 
-  const handleDeleteProgram = (id: string) => {
+  const handleDeleteProgram = async (id: string) => {
     if (!window.confirm("Are you sure you want to delete this community program?")) return;
-    savePrograms(programs.filter((p) => p.id !== id));
-    showToast("Community program removed.");
+    const res = await savePrograms(programs.filter((p) => p.id !== id));
+    showToast(res.ok ? "Community program removed live." : res.error || "Could not delete program.", 4500);
   };
 
   // ─── Awareness Videos CRUD ─────────────────────────────────────────────────
@@ -1235,35 +1345,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setShowVideoModal(true);
   };
 
-  const handleSaveVideo = (e: React.FormEvent) => {
+  const handleSaveVideo = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (editingVideo) {
-      const updated = videos.map((v) =>
-        v.id === editingVideo.id ? { ...v, ...videoForm } : v
-      );
-      if (!saveVideos(updated)) {
-        showToast("Browser storage is full for photos. Please use a smaller thumbnail or remove unused items.", 5000);
-        return;
+    setIsSavingContent(true);
+    try {
+      if (editingVideo) {
+        const updated = videos.map((v) =>
+          v.id === editingVideo.id ? { ...v, ...videoForm } : v
+        );
+        const res = await saveVideos(updated);
+        if (!res.ok) {
+          showToast(res.error || "Could not save video to live database.", 5000);
+          return;
+        }
+        showToast(`Updated awareness video live: ${videoForm.title}.`);
+      } else {
+        const newVid: AwarenessVideo = {
+          id: `vid-${Date.now()}`,
+          ...videoForm,
+        };
+        const res = await saveVideos([...videos, newVid]);
+        if (!res.ok) {
+          showToast(res.error || "Could not publish video to live database.", 5000);
+          return;
+        }
+        showToast(`Published awareness video live: ${videoForm.title}.`);
       }
-      showToast(`Updated awareness video: ${videoForm.title}.`);
-    } else {
-      const newVid: AwarenessVideo = {
-        id: `vid-${Date.now()}`,
-        ...videoForm,
-      };
-      if (!saveVideos([...videos, newVid])) {
-        showToast("Browser storage is full for photos. Please use a smaller thumbnail or remove unused items.", 5000);
-        return;
-      }
-      showToast(`Published awareness video: ${videoForm.title}.`);
+      setShowVideoModal(false);
+    } finally {
+      setIsSavingContent(false);
     }
-    setShowVideoModal(false);
   };
 
-  const handleDeleteVideo = (id: string) => {
+  const handleDeleteVideo = async (id: string) => {
     if (!window.confirm("Are you sure you want to delete this video?")) return;
-    saveVideos(videos.filter((v) => v.id !== id));
-    showToast("Awareness video removed.");
+    const res = await saveVideos(videos.filter((v) => v.id !== id));
+    showToast(res.ok ? "Awareness video removed live." : res.error || "Could not delete video.", 4500);
   };
 
   // ─── Awareness Blogs CRUD ──────────────────────────────────────────────────
@@ -1303,35 +1420,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setShowBlogModal(true);
   };
 
-  const handleSaveBlog = (e: React.FormEvent) => {
+  const handleSaveBlog = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (editingBlog) {
-      const updated = blogs.map((b) =>
-        b.id === editingBlog.id ? { ...b, ...blogForm } : b
-      );
-      if (!saveBlogs(updated)) {
-        showToast("Browser storage is full for photos. Please use a smaller cover photo.", 5000);
-        return;
+    setIsSavingContent(true);
+    try {
+      if (editingBlog) {
+        const updated = blogs.map((b) =>
+          b.id === editingBlog.id ? { ...b, ...blogForm } : b
+        );
+        const res = await saveBlogs(updated);
+        if (!res.ok) {
+          showToast(res.error || "Could not update article in live database.", 5000);
+          return;
+        }
+        showToast(`Updated article live: ${blogForm.title}.`);
+      } else {
+        const newBlog: AwarenessBlog = {
+          id: `blog-${Date.now()}`,
+          ...blogForm,
+        };
+        const res = await saveBlogs([...blogs, newBlog]);
+        if (!res.ok) {
+          showToast(res.error || "Could not publish article to live database.", 5000);
+          return;
+        }
+        showToast(`Published article live: ${blogForm.title}.`);
       }
-      showToast(`Updated article: ${blogForm.title}.`);
-    } else {
-      const newBlog: AwarenessBlog = {
-        id: `blog-${Date.now()}`,
-        ...blogForm,
-      };
-      if (!saveBlogs([...blogs, newBlog])) {
-        showToast("Browser storage is full for photos. Please use a smaller cover photo.", 5000);
-        return;
-      }
-      showToast(`Published article: ${blogForm.title}.`);
+      setShowBlogModal(false);
+    } finally {
+      setIsSavingContent(false);
     }
-    setShowBlogModal(false);
   };
 
-  const handleDeleteBlog = (id: string) => {
+  const handleDeleteBlog = async (id: string) => {
     if (!window.confirm("Are you sure you want to delete this article?")) return;
-    saveBlogs(blogs.filter((b) => b.id !== id));
-    showToast("Awareness article removed.");
+    const res = await saveBlogs(blogs.filter((b) => b.id !== id));
+    showToast(res.ok ? "Awareness article removed live." : res.error || "Could not delete article.", 4500);
   };
 
   return (
@@ -3847,8 +3971,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
               <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-[#E4EDE5] relative max-h-[90vh] overflow-y-auto">
                 <button
+                  type="button"
                   onClick={() => setShowServiceModal(false)}
-                  className="absolute top-4 right-4 p-1.5 rounded-full text-[#102E28]/60 hover:text-[#102E28]"
+                  aria-label="Close service dialog"
+                  className="absolute top-4 right-4 p-1.5 rounded-full text-[#102E28]/60 hover:text-[#102E28] cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -3858,17 +3984,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </h3>
                 <p className="text-xs text-[#102E28]/60 mb-5">
                   {editingService
-                    ? "Update service details — changes appear on the public website"
-                    : "Add a new clinical service to the website"}
+                    ? "Update service details — changes publish live on the website"
+                    : "Add a new clinical service to the live website"}
                 </p>
 
-                <form onSubmit={handleSaveService} className="space-y-3.5 text-xs">
+                {serviceFormError && (
+                  <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
+                    {serviceFormError}
+                  </div>
+                )}
+
+                <form onSubmit={handleSaveService} noValidate className="space-y-3.5 text-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <Field label="Service Title *">
                       <input
-                        required
                         value={serviceForm.title}
-                        onChange={(e) => setServiceForm({ ...serviceForm, title: e.target.value })}
+                        onChange={(e) => {
+                          setServiceForm({ ...serviceForm, title: e.target.value });
+                          if (serviceFormError) setServiceFormError("");
+                        }}
                         placeholder="e.g. Neuropsychiatry & Clinical Psychiatry"
                         className={inputCls}
                       />
@@ -3910,9 +4044,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </Field>
                   </div>
 
-                  <Field label="Short Description *">
+                  <Field label="Short Description">
                     <textarea
-                      required
                       rows={2}
                       value={serviceForm.shortDesc}
                       onChange={(e) =>
@@ -3967,16 +4100,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <div className="pt-3 flex items-center justify-end gap-2 border-t border-[#E4EDE5]">
                     <button
                       type="button"
+                      disabled={isSavingContent}
                       onClick={() => setShowServiceModal(false)}
-                      className="px-4 py-2 rounded-xl border border-[#E4EDE5] text-[#102E28]/70 text-xs"
+                      className="px-4 py-2 rounded-xl border border-[#E4EDE5] text-[#102E28]/70 text-xs disabled:opacity-50"
                     >
                       Cancel
                     </button>
                     <button
                       type="submit"
-                      className="px-5 py-2 rounded-xl bg-[#315C49] text-white font-semibold text-xs hover:bg-[#204033] transition-colors"
+                      disabled={isSavingContent}
+                      className="px-5 py-2 rounded-xl bg-[#315C49] text-white font-semibold text-xs hover:bg-[#204033] transition-colors disabled:opacity-60"
                     >
-                      {editingService ? "Save Changes" : "Add Service"}
+                      {isSavingContent ? "Publishing Live..." : editingService ? "Save Changes" : "Add Service"}
                     </button>
                   </div>
                 </form>

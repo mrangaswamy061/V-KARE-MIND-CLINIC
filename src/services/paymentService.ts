@@ -7,6 +7,7 @@ import {
 } from "../types";
 import { DOCTORS } from "../data/clinicData";
 import { generateQrSvgDataUrl } from "../utils/qrUtils";
+import { apiJson } from "./clinicApi";
 
 const DOCTOR_PAYMENTS_KEY = "vkare_doctor_payments";
 const PAYMENT_REQUESTS_KEY = "vkare_payment_requests";
@@ -558,6 +559,166 @@ class PaymentService {
     }
     window.dispatchEvent(new CustomEvent("vkare_payments_updated"));
     return { request: req, transaction: txn };
+  }
+
+  // ─── Cloud Database Sync (Cross-device Neon Postgres) ───────────────────────
+  async syncAllFromServer(): Promise<void> {
+    try {
+      const payload = await apiJson<{
+        ok: boolean;
+        requests?: PaymentRequest[];
+        transactions?: PaymentTransaction[];
+        doctorSettings?: DoctorPaymentSettings[];
+      }>("/api/payments");
+      if (!payload?.ok) return;
+      if (Array.isArray(payload.doctorSettings) && payload.doctorSettings.length > 0) {
+        safeSetLocalStorage(DOCTOR_PAYMENTS_KEY, payload.doctorSettings);
+      }
+      if (Array.isArray(payload.requests)) {
+        safeSetLocalStorage(PAYMENT_REQUESTS_KEY, payload.requests);
+      }
+      if (Array.isArray(payload.transactions)) {
+        safeSetLocalStorage(PAYMENT_TRANSACTIONS_KEY, payload.transactions);
+      }
+      window.dispatchEvent(new CustomEvent("vkare_payments_updated"));
+    } catch {
+      // ignore unauthenticated or offline callers
+    }
+  }
+
+  async fetchRequestByIdFromServer(paymentId: string): Promise<PaymentRequest | null> {
+    const cleanId = paymentId.trim().toUpperCase();
+    if (!cleanId) return null;
+    try {
+      const res = await apiJson<{
+        ok: boolean;
+        request?: PaymentRequest | null;
+        transaction?: PaymentTransaction | null;
+        doctorSettings?: DoctorPaymentSettings | null;
+      }>(`/api/payments?id=${encodeURIComponent(cleanId)}`);
+      if (!res?.ok) return null;
+
+      if (res.doctorSettings) {
+        const docs = this.getDoctorSettingsList();
+        const idx = docs.findIndex((d) => d.doctorId === res.doctorSettings!.doctorId);
+        if (idx >= 0) docs[idx] = res.doctorSettings;
+        else docs.push(res.doctorSettings);
+        safeSetLocalStorage(DOCTOR_PAYMENTS_KEY, docs);
+      }
+
+      if (res.request) {
+        const list = this.getAllRequests();
+        const idx = list.findIndex((r) => r.paymentId.toUpperCase() === cleanId);
+        if (idx >= 0) list[idx] = res.request;
+        else list.unshift(res.request);
+        safeSetLocalStorage(PAYMENT_REQUESTS_KEY, list);
+      }
+
+      if (res.transaction) {
+        const txns = this.getAllTransactions();
+        const idx = txns.findIndex((t) => t.paymentId.toUpperCase() === cleanId);
+        if (idx >= 0) txns[idx] = res.transaction;
+        else txns.unshift(res.transaction);
+        safeSetLocalStorage(PAYMENT_TRANSACTIONS_KEY, txns);
+      }
+
+      window.dispatchEvent(new CustomEvent("vkare_payments_updated"));
+      return res.request || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async saveDoctorSettingsAsync(settings: DoctorPaymentSettings): Promise<boolean> {
+    const localSaved = this.saveDoctorSettings(settings);
+    const sanitizedUpi = isPlaceholderUpiId(settings.upiId) ? "" : settings.upiId?.trim();
+    const sanitizedQr = isUploadedCustomQr(settings.upiQrImage) ? settings.upiQrImage : "";
+    const normalized: DoctorPaymentSettings = {
+      ...settings,
+      upiId: sanitizedUpi,
+      upiQrImage: sanitizedQr,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await apiJson("/api/payments", {
+        method: "PUT",
+        body: JSON.stringify({ action: "save-doctor-settings", settings: normalized }),
+      });
+      return true;
+    } catch {
+      return localSaved;
+    }
+  }
+
+  async createRequestAsync(
+    data: Omit<PaymentRequest, "paymentId" | "createdAt" | "updatedAt" | "paymentStatus"> & {
+      initialStatus?: PaymentStatus;
+    }
+  ): Promise<PaymentRequest> {
+    const newReq = this.createRequest(data);
+    try {
+      await apiJson("/api/payments", {
+        method: "POST",
+        body: JSON.stringify({ action: "create", request: newReq }),
+      });
+    } catch {
+      // offline/unauthenticated fallback kept cleanly in local state
+    }
+    return newReq;
+  }
+
+  async submitPaymentProofAsync(
+    paymentId: string,
+    upiReference: string,
+    screenshot?: string,
+    notes?: string
+  ): Promise<{ request: PaymentRequest | null; transaction: PaymentTransaction; storageError?: boolean }> {
+    const res = this.submitPaymentProof(paymentId, upiReference, screenshot, notes);
+    try {
+      await apiJson("/api/payments", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "submit",
+          paymentId,
+          upiReference,
+          screenshot,
+          notes,
+        }),
+      });
+    } catch {
+      // ignore
+    }
+    return res;
+  }
+
+  async verifyPaymentAsync(paymentId: string, verifiedBy: string = "Admin", notes?: string) {
+    const res = this.verifyPayment(paymentId, verifiedBy, notes);
+    try {
+      await apiJson("/api/payments", {
+        method: "PUT",
+        body: JSON.stringify({ action: "verify", paymentId, actor: verifiedBy, notes }),
+      });
+    } catch {
+      // ignore
+    }
+    return res;
+  }
+
+  async rejectPaymentAsync(
+    paymentId: string,
+    rejectedBy: string = "Admin",
+    reason: string = "Invalid UPI transaction reference"
+  ) {
+    const res = this.rejectPayment(paymentId, rejectedBy, reason);
+    try {
+      await apiJson("/api/payments", {
+        method: "PUT",
+        body: JSON.stringify({ action: "reject", paymentId, actor: rejectedBy, reason }),
+      });
+    } catch {
+      // ignore
+    }
+    return res;
   }
 
   // ─── Payment URL Generator (Universal across devices) ───────────────────────

@@ -22,11 +22,16 @@ interface ServicesProps {
   onBookService: (serviceName: string) => void;
 }
 
-const CATEGORIES = [
+const BASE_CATEGORIES = [
   { id: "all", label: "All Services" },
   { id: "psychology", label: "Psychological & Counselling" },
   { id: "psychiatry", label: "Psychiatry & Medical" },
   { id: "child", label: "Child & Adolescent" },
+];
+
+const EXTRA_CATEGORIES = [
+  { id: "speech", label: "Speech & Hearing" },
+  { id: "orthopedics", label: "Pediatric Orthopedics" },
 ];
 
 const AUTO_SLIDE_MS = 4500;
@@ -80,12 +85,29 @@ export const Services: React.FC<ServicesProps> = ({
   const [paused, setPaused] = useState(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  const categories = [
+    ...BASE_CATEGORIES,
+    ...EXTRA_CATEGORIES.filter((extra) => services.some((s) => s.category === extra.id)),
+  ];
+
   const filteredServices =
     activeCategory === "all"
       ? services
       : services.filter((s) => s.category === activeCategory);
 
   const total = filteredServices.length;
+
+  useEffect(() => {
+    if (total > 0 && currentIndex >= total) {
+      setCurrentIndex(0);
+    }
+  }, [total, currentIndex]);
+
+  useEffect(() => {
+    if (activeCategory !== "all" && !categories.some((c) => c.id === activeCategory)) {
+      setActiveCategory("all");
+    }
+  }, [activeCategory, services]);
 
   const goTo = useCallback(
     (index: number, dir: number) => {
@@ -154,7 +176,7 @@ export const Services: React.FC<ServicesProps> = ({
 
         {/* Category Filter Tabs */}
         <div className="flex flex-wrap items-center justify-center gap-2 pb-1 mb-5 sm:mb-6">
-          {CATEGORIES.map((cat) => (
+          {categories.map((cat) => (
             <button
               type="button"
               key={cat.id}

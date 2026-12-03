@@ -17,6 +17,7 @@ import { CLINIC_INFO } from "../data/clinicData";
 import { useDynamicData } from "../hooks/useDynamicData";
 import { AppointmentData } from "../types";
 import { getNextApptRef, getOrRegisterPatientId } from "../services/appointmentService";
+import { apiJson } from "../services/clinicApi";
 
 interface AppointmentSectionProps {
   preselectedDoctor?: string;
@@ -102,7 +103,7 @@ export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
     return newErrors;
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const newErrors = validate();
     if (Object.keys(newErrors).length > 0) {
@@ -114,58 +115,76 @@ export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
     setSuccessNotice(null);
 
     const submittedData = { ...formData };
-    // Generate continuous clinical appointment reference following the date (e.g. VK-2026-NOV-0001)
-    const { refId } = getNextApptRef(submittedData.date);
+    let refId = "";
+    let patientId = "";
+    let record: any = null;
 
-    // Register / retrieve patient ID sequentially (e.g. VK-P001, VK-P002...)
-    const patientId = getOrRegisterPatientId(submittedData.patientName, submittedData.phone, {
-      email: submittedData.email,
-      service: submittedData.department,
-      date: submittedData.date,
-      message: submittedData.message,
-      age: submittedData.age,
-      gender: submittedData.gender,
-      parentName: submittedData.parentName,
-    });
+    try {
+      const res = await apiJson<{
+        ok: boolean;
+        refId: string;
+        patientId: string;
+        appointment: any;
+      }>("/api/appointments", {
+        method: "POST",
+        body: JSON.stringify(submittedData),
+      });
+      refId = res.refId;
+      patientId = res.patientId;
+      record = res.appointment;
+    } catch {
+      const localRef = getNextApptRef(submittedData.date);
+      refId = localRef.refId;
+      patientId = getOrRegisterPatientId(submittedData.patientName, submittedData.phone, {
+        email: submittedData.email,
+        service: submittedData.department,
+        date: submittedData.date,
+        message: submittedData.message,
+        age: submittedData.age,
+        gender: submittedData.gender,
+        parentName: submittedData.parentName,
+      });
+      record = {
+        ...submittedData,
+        id: refId,
+        refId,
+        patientId,
+        createdAt: new Date().toISOString(),
+        status: "Pending",
+      };
+    }
 
-    // Store in localStorage for audit & patient record persistence
-    const existing = JSON.parse(localStorage.getItem("vkare_appointments") || "[]");
-    const record = {
-      ...submittedData,
-      id: refId,
-      refId,
-      patientId,
-      createdAt: new Date().toISOString(),
-      status: "Pending", // Online appointments stay Pending until admin approves it!
-    };
-    const updatedApts = [record, ...existing];
-    localStorage.setItem("vkare_appointments", JSON.stringify(updatedApts));
+    try {
+      const existing = JSON.parse(localStorage.getItem("vkare_appointments") || "[]");
+      const filtered = Array.isArray(existing)
+        ? existing.filter((a: any) => a.id !== record.id)
+        : [];
+      localStorage.setItem("vkare_appointments", JSON.stringify([record, ...filtered]));
+    } catch {
+      // ignore local cache failures
+    }
 
-    // Trigger immediate reactive sync events across all open components and tabs
     window.dispatchEvent(new CustomEvent("vkare_appointment_booked", { detail: record }));
     window.dispatchEvent(new CustomEvent("vkare_appointments_updated"));
     window.dispatchEvent(new StorageEvent("storage", { key: "vkare_appointments" }));
 
-    setTimeout(() => {
-      setLoading(false);
-      setSuccessNotice({ refId, patientId, patientName: submittedData.patientName });
-      onSuccess({ ...submittedData, patientId }, refId, patientId);
-      // Reset form
-      setFormData({
-        patientName: "",
-        age: "",
-        gender: "",
-        parentName: "",
-        phone: "",
-        email: "",
-        department: defaultDepartment,
-        doctor: defaultDoctor,
-        date: "",
-        timeSlot: "Morning: 10:00 AM – 10:45 AM (30-45 mins)",
-        consultationType: "In-Person (Clinic Visit)",
-        message: "",
-      });
-    }, 500);
+    setLoading(false);
+    setSuccessNotice({ refId, patientId, patientName: submittedData.patientName });
+    onSuccess({ ...submittedData, patientId }, refId, patientId);
+    setFormData({
+      patientName: "",
+      age: "",
+      gender: "",
+      parentName: "",
+      phone: "",
+      email: "",
+      department: defaultDepartment,
+      doctor: defaultDoctor,
+      date: "",
+      timeSlot: "Morning: 10:00 AM – 10:45 AM (30-45 mins)",
+      consultationType: "In-Person (Clinic Visit)",
+      message: "",
+    });
   };
 
   return (
