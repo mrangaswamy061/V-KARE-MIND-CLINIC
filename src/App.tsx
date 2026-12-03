@@ -95,6 +95,24 @@ export default function App() {
         searchParams.get("portal") === "admin"
       ) {
         setIsAdminOpen(true);
+        return;
+      }
+
+      if (lowerHash && lowerHash !== "#home" && !lowerHash.startsWith("#pay")) {
+        const targetId = hash.slice(1).split("?")[0];
+        if (targetId) {
+          let attempts = 0;
+          const scrollWhenReady = () => {
+            const targetEl = document.getElementById(targetId);
+            if (targetEl) {
+              targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
+            } else if (attempts < 10) {
+              attempts += 1;
+              window.setTimeout(scrollWhenReady, 80);
+            }
+          };
+          requestAnimationFrame(scrollWhenReady);
+        }
       }
     };
 
