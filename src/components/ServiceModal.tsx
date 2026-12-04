@@ -13,7 +13,7 @@ export const ServiceModal: React.FC<ServiceModalProps> = ({ service, onClose, on
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/50 backdrop-blur-sm animate-fadeIn"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/55 animate-fadeIn"
       role="dialog"
       aria-modal="true"
       aria-labelledby="service-modal-title"

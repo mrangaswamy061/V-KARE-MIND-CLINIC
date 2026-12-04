@@ -37,8 +37,8 @@ export const CommunityPrograms: React.FC = () => {
             return (
               <motion.div
                 key={program.id || program.title}
-                whileHover={{ y: -6, transition: { duration: 0.25 } }}
-                className="group bg-white border border-[#D9EAF5] rounded-3xl overflow-hidden flex flex-col shadow-soft hover:shadow-card-hover transition-all duration-300 cursor-default"
+                whileHover={{ y: -6, transition: { duration: 0.18 } }}
+                className="group bg-white border border-[#D9EAF5] rounded-3xl overflow-hidden flex flex-col shadow-soft hover:shadow-card-hover transition-shadow duration-200 cursor-default"
               >
                 {/* Photo Header */}
                 {program.image ? (
@@ -46,7 +46,8 @@ export const CommunityPrograms: React.FC = () => {
                     <img
                       src={program.image}
                       alt={program.title}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                      decoding="async"
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
                     {program.tag && (
                       <span className="absolute top-3 left-3 text-[10px] font-bold text-[#123B66] bg-white/95 backdrop-blur-sm px-3 py-1 rounded-full border border-[#D9EAF5] shadow-sm">

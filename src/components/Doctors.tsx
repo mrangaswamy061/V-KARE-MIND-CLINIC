@@ -28,6 +28,7 @@ const DoctorAvatar: React.FC<{ src?: string; name: string }> = ({ src, name }) =
     <img
       src={src}
       alt={name}
+      decoding="async"
       onError={() => setFailed(true)}
       className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
       loading="lazy"
@@ -63,7 +64,7 @@ export const Doctors: React.FC<DoctorsProps> = ({ onSelectDoctor, onBookDoctor }
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true }}
               transition={{ duration: 0.4, delay: idx * 0.05 }}
-              className="bg-white rounded-3xl p-5 sm:p-6 border border-[#D9EAF5] shadow-soft hover:shadow-card-hover transition-all duration-200 flex flex-col justify-between group hover:-translate-y-1 min-w-0"
+              className="bg-white rounded-3xl p-5 sm:p-6 border border-[#D9EAF5] shadow-soft hover:shadow-card-hover transition-[box-shadow,transform] duration-200 flex flex-col justify-between group hover:-translate-y-1 min-w-0"
             >
               <div>
                 {/* Header: Photo + Info */}

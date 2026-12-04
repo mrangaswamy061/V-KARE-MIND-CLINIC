@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, lazy, Suspense } from "react";
 import { Navbar } from "./components/Navbar";
 import { Hero } from "./components/Hero";
 import { Stats } from "./components/Stats";
@@ -15,11 +15,18 @@ import { DoctorModal } from "./components/DoctorModal";
 import { ServiceModal } from "./components/ServiceModal";
 import { BookingSuccessModal } from "./components/BookingSuccessModal";
 import { FloatingActions } from "./components/FloatingActions";
-import { AdminPortal } from "./components/AdminPortal";
-import { DoctorPortal } from "./components/DoctorPortal";
-import { PatientPaymentScreen } from "./components/PatientPaymentScreen";
 import { Doctor, Service, AppointmentData } from "./types";
 import { paymentService } from "./services/paymentService";
+
+const AdminPortal = lazy(() =>
+  import("./components/AdminPortal").then((m) => ({ default: m.AdminPortal }))
+);
+const DoctorPortal = lazy(() =>
+  import("./components/DoctorPortal").then((m) => ({ default: m.DoctorPortal }))
+);
+const PatientPaymentScreen = lazy(() =>
+  import("./components/PatientPaymentScreen").then((m) => ({ default: m.PatientPaymentScreen }))
+);
 
 const DEFAULT_PAGE_TITLE =
   "V-KARE Mind and Brain Clinic | Compassionate Mental Healthcare in Tumkur";
@@ -147,18 +154,18 @@ export default function App() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [bookingSuccess, selectedDoctor, selectedService]);
 
-  const handleCloseAdmin = () => {
+  const handleCloseAdmin = useCallback(() => {
     setIsAdminOpen(false);
     if (window.location.hash === "#admin" || window.location.hash === "#portal") {
       history.pushState("", document.title, window.location.pathname + window.location.search);
     }
-  };
+  }, []);
 
-  const handleCloseDoctorPortal = () => {
+  const handleCloseDoctorPortal = useCallback(() => {
     setIsDoctorPortalOpen(false);
-  };
+  }, []);
 
-  const handleClosePatientPayment = () => {
+  const handleClosePatientPayment = useCallback(() => {
     setPatientPaymentId(null);
     const searchParams = new URLSearchParams(window.location.search);
     ["pay", "paymentId", "id", "amt", "amount", "doc", "doctor", "pat", "patient", "ph", "phone", "type", "sessionType", "date", "upi", "pn", "mc"].forEach((k) =>
@@ -167,9 +174,9 @@ export default function App() {
     const newQuery = searchParams.toString() ? `?${searchParams.toString()}` : "";
     const keepHash = window.location.hash.toLowerCase().startsWith("#pay") ? "" : window.location.hash;
     history.pushState("", document.title, window.location.pathname + newQuery + keepHash);
-  };
+  }, []);
 
-  const scrollToAppointment = (doctorName?: string, serviceName?: string) => {
+  const scrollToAppointment = useCallback((doctorName?: string, serviceName?: string) => {
     if (doctorName) setPreselectedDoctor(doctorName);
     if (serviceName) setPreselectedService(serviceName);
 
@@ -177,19 +184,22 @@ export default function App() {
     if (el) {
       el.scrollIntoView({ behavior: "smooth" });
     }
-  };
+  }, []);
 
-  const scrollToServices = () => {
+  const scrollToServices = useCallback(() => {
     const el = document.getElementById("services");
     if (el) {
       el.scrollIntoView({ behavior: "smooth" });
     }
-  };
+  }, []);
 
-  const handleSelectDiscipline = (serviceId: string) => {
-    setRequestedServiceId(serviceId);
-    scrollToServices();
-  };
+  const handleSelectDiscipline = useCallback(
+    (serviceId: string) => {
+      setRequestedServiceId(serviceId);
+      scrollToServices();
+    },
+    [scrollToServices]
+  );
 
   return (
     <div className="min-h-screen flex flex-col bg-white text-[#26384A] antialiased selection:bg-[#2878B9]/20 selection:text-[#123B66] overflow-x-clip">
@@ -272,27 +282,37 @@ export default function App() {
       <FloatingActions />
 
       {/* Doctor Dashboard: Fees, UPI QR, and Session Payment Requests */}
-      <DoctorPortal
-        isOpen={isDoctorPortalOpen}
-        onClose={handleCloseDoctorPortal}
-        onOpenPatientPayment={(paymentId) => setPatientPaymentId(paymentId)}
-      />
+      {isDoctorPortalOpen && (
+        <Suspense fallback={null}>
+          <DoctorPortal
+            isOpen={isDoctorPortalOpen}
+            onClose={handleCloseDoctorPortal}
+            onOpenPatientPayment={(paymentId) => setPatientPaymentId(paymentId)}
+          />
+        </Suspense>
+      )}
 
       {/* Patient Payment Request Screen (Direct link via #pay?id=... or notification) */}
       {patientPaymentId && (
-        <PatientPaymentScreen
-          paymentId={patientPaymentId}
-          onClose={handleClosePatientPayment}
-        />
+        <Suspense fallback={null}>
+          <PatientPaymentScreen
+            paymentId={patientPaymentId}
+            onClose={handleClosePatientPayment}
+          />
+        </Suspense>
       )}
 
       {/* Universal Admin Portal */}
-      <AdminPortal
-        isOpen={isAdminOpen}
-        onClose={handleCloseAdmin}
-        onOpenDoctorPortal={() => setIsDoctorPortalOpen(true)}
-        onOpenPatientPayment={(paymentId) => setPatientPaymentId(paymentId)}
-      />
+      {isAdminOpen && (
+        <Suspense fallback={null}>
+          <AdminPortal
+            isOpen={isAdminOpen}
+            onClose={handleCloseAdmin}
+            onOpenDoctorPortal={() => setIsDoctorPortalOpen(true)}
+            onOpenPatientPayment={(paymentId) => setPatientPaymentId(paymentId)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   Play,
   BookOpen,
@@ -44,8 +44,8 @@ const VideoCard: React.FC<AwarenessVideo> = ({
 
   return (
     <motion.div
-      whileHover={{ y: -5, transition: { duration: 0.22 } }}
-      className="group rounded-3xl overflow-hidden bg-white border border-[#D9EAF5] shadow-soft hover:shadow-card-hover transition-all duration-300"
+      whileHover={{ y: -5, transition: { duration: 0.18 } }}
+      className="group rounded-3xl overflow-hidden bg-white border border-[#D9EAF5] shadow-soft hover:shadow-card-hover transition-shadow duration-200"
     >
       {/* Banner with play button overlay */}
       <div
@@ -57,8 +57,9 @@ const VideoCard: React.FC<AwarenessVideo> = ({
           <img
             src={thumbnail}
             alt={title}
+            decoding="async"
             onError={() => setImgFailed(true)}
-            className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-90"
+            className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 opacity-90"
           />
         )}
         {/* Play button */}
@@ -112,14 +113,15 @@ const BlogCard: React.FC<BlogCardProps> = ({ onOpen, ...blog }) => {
 
   return (
     <motion.div
-      whileHover={{ y: -4, transition: { duration: 0.22 } }}
-      className="group bg-white border border-[#D9EAF5] rounded-3xl p-5 sm:p-6 shadow-soft hover:shadow-card-hover transition-all duration-300 flex flex-col xs:flex-row sm:flex-row gap-4 overflow-hidden"
+      whileHover={{ y: -4, transition: { duration: 0.18 } }}
+      className="group bg-white border border-[#D9EAF5] rounded-3xl p-5 sm:p-6 shadow-soft hover:shadow-card-hover transition-shadow duration-200 flex flex-col xs:flex-row sm:flex-row gap-4 overflow-hidden"
     >
       {thumbnail && !imgFailed ? (
         <div className="flex-shrink-0 w-20 h-20 rounded-2xl overflow-hidden bg-[#EAF5FC] border border-[#D9EAF5]">
           <img
             src={thumbnail}
             alt={title}
+            decoding="async"
             onError={() => setImgFailed(true)}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform"
           />
@@ -214,40 +216,32 @@ export const AwarenessHub: React.FC = () => {
         </div>
 
         {/* Tab Content */}
-        <AnimatePresence mode="wait">
-          {activeTab === "videos" ? (
-            <motion.div
-              key="videos"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              transition={{ duration: 0.35 }}
-            >
-              {/* Video Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 mb-8">
-                {videos.map((video) => (
-                  <VideoCard key={video.id || video.title} {...video} />
-                ))}
-              </div>
+        {activeTab === "videos" ? (
+          <div className="animate-fadeIn">
+            {/* Video Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 mb-8">
+              {videos.map((video) => (
+                <VideoCard key={video.id || video.title} {...video} />
+              ))}
+            </div>
 
-              {/* Blog Cards */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                {blogs.map((blog) => (
-                  <BlogCard
-                    key={blog.id || blog.title}
-                    {...blog}
-                    onOpen={(b) => setActiveBlog(b)}
-                  />
-                ))}
-              </div>
-            </motion.div>
-          ) : (
-            <motion.div
-              key="instagram"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              transition={{ duration: 0.35 }}
+            {/* Blog Cards */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {blogs.map((blog) => (
+                <BlogCard
+                  key={blog.id || blog.title}
+                  {...blog}
+                  onOpen={(b) => setActiveBlog(b)}
+                />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <motion.div
+            key="instagram"
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.16 }}
             >
               {/* Instagram Header */}
               <div className="flex flex-col sm:flex-row items-center justify-between gap-5 p-6 rounded-3xl bg-[#EAF5FC] border border-[#D9EAF5] mb-8 text-center sm:text-left">
@@ -313,13 +307,12 @@ export const AwarenessHub: React.FC = () => {
               </div>
             </motion.div>
           )}
-        </AnimatePresence>
       </div>
 
       {/* Article Reader Modal */}
       {activeBlog && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm animate-fadeIn"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 animate-fadeIn"
           role="dialog"
           aria-modal="true"
           aria-labelledby="blog-modal-title"

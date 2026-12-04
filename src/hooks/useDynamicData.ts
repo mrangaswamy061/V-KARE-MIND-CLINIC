@@ -96,22 +96,109 @@ function loadFromStorage<T>(key: string, fallback: T[], allowEmpty: boolean = fa
   return fallback;
 }
 
-function safeCacheList<T>(key: string, updated: T[], emit: boolean = true): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(updated));
-  } catch {
-    // Live Postgres holds full payload even if browser cache quota is tight
-  }
-  if (emit) {
-    window.dispatchEvent(new CustomEvent(DYNAMIC_DATA_EVENT, { detail: { key } }));
-  }
-}
-
 let sharedFetchPromise: Promise<ClinicDataResponse | null> | null = null;
 let hasLoadedFromServer = false;
+let lastServerFetchAt = 0;
+let focusListenersAttached = false;
+const FOCUS_REFRESH_COOLDOWN_MS = 30_000;
+
+interface DynamicStoreSnapshot {
+  doctors: Doctor[];
+  services: Service[];
+  programs: CommunityProgram[];
+  videos: AwarenessVideo[];
+  blogs: AwarenessBlog[];
+}
+
+const initialSnapshot: DynamicStoreSnapshot = {
+  doctors: loadFromStorage<Doctor>(DOCTORS_KEY, DOCTORS),
+  services: loadFromStorage<Service>(SERVICES_KEY, SERVICES),
+  programs: loadFromStorage<CommunityProgram>(PROGRAMS_KEY, DEFAULT_COMMUNITY_PROGRAMS, true),
+  videos: loadFromStorage<AwarenessVideo>(VIDEOS_KEY, DEFAULT_AWARENESS_VIDEOS, true),
+  blogs: loadFromStorage<AwarenessBlog>(BLOGS_KEY, DEFAULT_AWARENESS_BLOGS, true),
+};
+
+const serializedCache: Record<string, string> = {};
+const storeSubscribers = new Set<() => void>();
+
+function notifyStoreSubscribers() {
+  storeSubscribers.forEach((cb) => cb());
+}
+
+function updateSectionCache<T>(key: string, items: T[], field: keyof DynamicStoreSnapshot, emit: boolean) {
+  let serialized = "";
+  try {
+    serialized = JSON.stringify(items);
+  } catch {
+    serialized = "";
+  }
+
+  if (serialized && serializedCache[key] === serialized) {
+    return false;
+  }
+
+  if (serialized) {
+    serializedCache[key] = serialized;
+    try {
+      localStorage.setItem(key, serialized);
+    } catch {
+      // Live Postgres holds full payload even if browser cache quota is tight
+    }
+  }
+
+  (initialSnapshot as any)[field] = items;
+
+  if (emit) {
+    notifyStoreSubscribers();
+  }
+  return true;
+}
+
+function ensureGlobalListeners() {
+  if (focusListenersAttached || typeof window === "undefined") return;
+  focusListenersAttached = true;
+
+  const handleFocusRefresh = () => {
+    if (document.visibilityState === "hidden") return;
+    if (Date.now() - lastServerFetchAt < FOCUS_REFRESH_COOLDOWN_MS) return;
+    void fetchClinicContentFromServer(false);
+  };
+
+  const handleStorage = (e: StorageEvent) => {
+    let changed = false;
+    if (!e.key || e.key === DOCTORS_KEY) {
+      initialSnapshot.doctors = loadFromStorage<Doctor>(DOCTORS_KEY, DOCTORS);
+      changed = true;
+    }
+    if (!e.key || e.key === SERVICES_KEY) {
+      initialSnapshot.services = loadFromStorage<Service>(SERVICES_KEY, SERVICES);
+      changed = true;
+    }
+    if (!e.key || e.key === PROGRAMS_KEY) {
+      initialSnapshot.programs = loadFromStorage<CommunityProgram>(PROGRAMS_KEY, DEFAULT_COMMUNITY_PROGRAMS, true);
+      changed = true;
+    }
+    if (!e.key || e.key === VIDEOS_KEY) {
+      initialSnapshot.videos = loadFromStorage<AwarenessVideo>(VIDEOS_KEY, DEFAULT_AWARENESS_VIDEOS, true);
+      changed = true;
+    }
+    if (!e.key || e.key === BLOGS_KEY) {
+      initialSnapshot.blogs = loadFromStorage<AwarenessBlog>(BLOGS_KEY, DEFAULT_AWARENESS_BLOGS, true);
+      changed = true;
+    }
+    if (changed) notifyStoreSubscribers();
+  };
+
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener("focus", handleFocusRefresh);
+  document.addEventListener("visibilitychange", handleFocusRefresh);
+}
 
 export async function fetchClinicContentFromServer(force: boolean = false): Promise<ClinicDataResponse | null> {
-  if (sharedFetchPromise && !force) return sharedFetchPromise;
+  if (sharedFetchPromise) return sharedFetchPromise;
+  if (!force && hasLoadedFromServer && Date.now() - lastServerFetchAt < FOCUS_REFRESH_COOLDOWN_MS) {
+    return null;
+  }
 
   const task = (async () => {
     try {
@@ -119,13 +206,28 @@ export async function fetchClinicContentFromServer(force: boolean = false): Prom
       if (!payload || !payload.ok) return null;
 
       hasLoadedFromServer = true;
-      if (Array.isArray(payload.doctors)) safeCacheList(DOCTORS_KEY, payload.doctors, false);
-      if (Array.isArray(payload.services)) safeCacheList(SERVICES_KEY, payload.services, false);
-      if (Array.isArray(payload.programs)) safeCacheList(PROGRAMS_KEY, payload.programs, false);
-      if (Array.isArray(payload.videos)) safeCacheList(VIDEOS_KEY, payload.videos, false);
-      if (Array.isArray(payload.blogs)) safeCacheList(BLOGS_KEY, payload.blogs, false);
+      lastServerFetchAt = Date.now();
+      let anyChanged = false;
+      if (Array.isArray(payload.doctors)) {
+        anyChanged = updateSectionCache(DOCTORS_KEY, payload.doctors, "doctors", false) || anyChanged;
+      }
+      if (Array.isArray(payload.services)) {
+        anyChanged = updateSectionCache(SERVICES_KEY, payload.services, "services", false) || anyChanged;
+      }
+      if (Array.isArray(payload.programs)) {
+        anyChanged = updateSectionCache(PROGRAMS_KEY, payload.programs, "programs", false) || anyChanged;
+      }
+      if (Array.isArray(payload.videos)) {
+        anyChanged = updateSectionCache(VIDEOS_KEY, payload.videos, "videos", false) || anyChanged;
+      }
+      if (Array.isArray(payload.blogs)) {
+        anyChanged = updateSectionCache(BLOGS_KEY, payload.blogs, "blogs", false) || anyChanged;
+      }
 
-      window.dispatchEvent(new CustomEvent(DYNAMIC_DATA_EVENT, { detail: { key: null } }));
+      if (anyChanged) {
+        notifyStoreSubscribers();
+        window.dispatchEvent(new CustomEvent(DYNAMIC_DATA_EVENT, { detail: { key: null } }));
+      }
       return payload;
     } catch {
       return null;
@@ -139,85 +241,35 @@ export async function fetchClinicContentFromServer(force: boolean = false): Prom
 }
 
 export function useDynamicData() {
-  const [doctors, setDoctors] = useState<Doctor[]>(() =>
-    loadFromStorage<Doctor>(DOCTORS_KEY, DOCTORS)
-  );
-  const [services, setServices] = useState<Service[]>(() =>
-    loadFromStorage<Service>(SERVICES_KEY, SERVICES)
-  );
-  const [programs, setPrograms] = useState<CommunityProgram[]>(() =>
-    loadFromStorage<CommunityProgram>(PROGRAMS_KEY, DEFAULT_COMMUNITY_PROGRAMS, true)
-  );
-  const [videos, setVideos] = useState<AwarenessVideo[]>(() =>
-    loadFromStorage<AwarenessVideo>(VIDEOS_KEY, DEFAULT_AWARENESS_VIDEOS, true)
-  );
-  const [blogs, setBlogs] = useState<AwarenessBlog[]>(() =>
-    loadFromStorage<AwarenessBlog>(BLOGS_KEY, DEFAULT_AWARENESS_BLOGS, true)
-  );
-
-  const syncByKey = useCallback((key: string | null) => {
-    if (!key || key === DOCTORS_KEY) {
-      setDoctors(loadFromStorage<Doctor>(DOCTORS_KEY, DOCTORS));
-    }
-    if (!key || key === SERVICES_KEY) {
-      setServices(loadFromStorage<Service>(SERVICES_KEY, SERVICES));
-    }
-    if (!key || key === PROGRAMS_KEY) {
-      setPrograms(
-        loadFromStorage<CommunityProgram>(PROGRAMS_KEY, DEFAULT_COMMUNITY_PROGRAMS, true)
-      );
-    }
-    if (!key || key === VIDEOS_KEY) {
-      setVideos(loadFromStorage<AwarenessVideo>(VIDEOS_KEY, DEFAULT_AWARENESS_VIDEOS, true));
-    }
-    if (!key || key === BLOGS_KEY) {
-      setBlogs(loadFromStorage<AwarenessBlog>(BLOGS_KEY, DEFAULT_AWARENESS_BLOGS, true));
-    }
-  }, []);
+  const [snapshot, setSnapshot] = useState<DynamicStoreSnapshot>(() => ({ ...initialSnapshot }));
 
   useEffect(() => {
+    ensureGlobalListeners();
+    const syncFromStore = () => setSnapshot({ ...initialSnapshot });
+    storeSubscribers.add(syncFromStore);
+
     if (!hasLoadedFromServer) {
       void fetchClinicContentFromServer();
     }
 
-    const handleStorage = (e: StorageEvent) => syncByKey(e.key);
-    const handleCustomSync = (e: Event) => {
-      const custom = e as CustomEvent<{ key?: string | null }>;
-      syncByKey(custom.detail?.key ?? null);
-    };
-    const handleFocusRefresh = () => {
-      if (document.visibilityState !== "hidden") {
-        void fetchClinicContentFromServer(true);
-      }
-    };
-
-    window.addEventListener("storage", handleStorage);
-    window.addEventListener(DYNAMIC_DATA_EVENT, handleCustomSync);
-    window.addEventListener("focus", handleFocusRefresh);
-    document.addEventListener("visibilitychange", handleFocusRefresh);
-
     return () => {
-      window.removeEventListener("storage", handleStorage);
-      window.removeEventListener(DYNAMIC_DATA_EVENT, handleCustomSync);
-      window.removeEventListener("focus", handleFocusRefresh);
-      document.removeEventListener("visibilitychange", handleFocusRefresh);
+      storeSubscribers.delete(syncFromStore);
     };
-  }, [syncByKey]);
+  }, []);
 
   const persistSection = useCallback(
     async <T>(
       kind: "doctors" | "services" | "programs" | "videos" | "blogs",
       storageKey: string,
-      updated: T[],
-      setter: React.Dispatch<React.SetStateAction<T[]>>
+      field: keyof DynamicStoreSnapshot,
+      updated: T[]
     ): Promise<SaveResult> => {
       try {
         await apiJson<{ ok: boolean }>("/api/clinic-data", {
           method: "PUT",
           body: JSON.stringify({ kind, items: updated }),
         });
-        safeCacheList(storageKey, updated, true);
-        setter(updated);
+        updateSectionCache(storageKey, updated, field, true);
         return { ok: true };
       } catch (err: any) {
         return {
@@ -230,27 +282,27 @@ export function useDynamicData() {
   );
 
   const saveDoctors = useCallback(
-    (updated: Doctor[]) => persistSection("doctors", DOCTORS_KEY, updated, setDoctors),
+    (updated: Doctor[]) => persistSection("doctors", DOCTORS_KEY, "doctors", updated),
     [persistSection]
   );
 
   const saveServices = useCallback(
-    (updated: Service[]) => persistSection("services", SERVICES_KEY, updated, setServices),
+    (updated: Service[]) => persistSection("services", SERVICES_KEY, "services", updated),
     [persistSection]
   );
 
   const savePrograms = useCallback(
-    (updated: CommunityProgram[]) => persistSection("programs", PROGRAMS_KEY, updated, setPrograms),
+    (updated: CommunityProgram[]) => persistSection("programs", PROGRAMS_KEY, "programs", updated),
     [persistSection]
   );
 
   const saveVideos = useCallback(
-    (updated: AwarenessVideo[]) => persistSection("videos", VIDEOS_KEY, updated, setVideos),
+    (updated: AwarenessVideo[]) => persistSection("videos", VIDEOS_KEY, "videos", updated),
     [persistSection]
   );
 
   const saveBlogs = useCallback(
-    (updated: AwarenessBlog[]) => persistSection("blogs", BLOGS_KEY, updated, setBlogs),
+    (updated: AwarenessBlog[]) => persistSection("blogs", BLOGS_KEY, "blogs", updated),
     [persistSection]
   );
 
@@ -259,11 +311,11 @@ export function useDynamicData() {
   }, []);
 
   return {
-    doctors,
-    services,
-    programs,
-    videos,
-    blogs,
+    doctors: snapshot.doctors,
+    services: snapshot.services,
+    programs: snapshot.programs,
+    videos: snapshot.videos,
+    blogs: snapshot.blogs,
     saveDoctors,
     saveServices,
     savePrograms,

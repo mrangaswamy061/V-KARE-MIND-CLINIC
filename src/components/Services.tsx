@@ -14,7 +14,7 @@ import {
   Stethoscope,
   Calendar,
 } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 
 interface ServicesProps {
   requestedServiceId?: string | null;
@@ -135,14 +135,9 @@ const ServiceCard: React.FC<ServiceCardProps> = ({
   const orderLabel = String(index + 1).padStart(2, "0");
 
   return (
-    <motion.article
+    <article
       ref={cardRef}
-      layout
-      initial={{ opacity: 0, y: 14 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.97 }}
-      transition={{ duration: 0.28, delay: Math.min(index * 0.04, 0.2) }}
-      className={`group relative flex flex-col bg-white rounded-[28px] border p-6 sm:p-7 overflow-hidden transition-all duration-300 shadow-soft hover:shadow-card-hover ${
+      className={`group relative flex flex-col bg-white rounded-[28px] border p-6 sm:p-7 overflow-hidden transition-[border-color,box-shadow] duration-200 shadow-soft hover:shadow-card-hover ${
         isHighlighted
           ? "border-[#087F8C] ring-2 ring-[#087F8C]/30 shadow-card-hover"
           : "border-[#D9EAF5] hover:border-[#9CCAE8]"
@@ -254,7 +249,7 @@ const ServiceCard: React.FC<ServiceCardProps> = ({
           <span>Book Visit</span>
         </button>
       </div>
-    </motion.article>
+    </article>
   );
 };
 
@@ -366,7 +361,7 @@ export const Services: React.FC<ServicesProps> = ({
                   {isActive && (
                     <motion.span
                       layoutId="servicesActiveTab"
-                      transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                      transition={{ duration: 0.16, ease: "easeOut" }}
                       className="absolute inset-0 rounded-xl sm:rounded-full bg-gradient-to-r from-[#123B66] to-[#087F8C] shadow-xs"
                     />
                   )}
@@ -387,23 +382,21 @@ export const Services: React.FC<ServicesProps> = ({
         </div>
 
         {/* Modern Bento Grid of Clinical Services */}
-        <motion.div layout className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-7">
-          <AnimatePresence mode="popLayout">
-            {filteredServices.map((service, idx) => (
-              <ServiceCard
-                key={service.id}
-                service={service}
-                index={idx}
-                isHighlighted={highlightedId === service.id}
-                cardRef={(el) => {
-                  cardRefs.current[service.id] = el;
-                }}
-                onSelectService={onSelectService}
-                onBookService={onBookService}
-              />
-            ))}
-          </AnimatePresence>
-        </motion.div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-7">
+          {filteredServices.map((service, idx) => (
+            <ServiceCard
+              key={service.id}
+              service={service}
+              index={idx}
+              isHighlighted={highlightedId === service.id}
+              cardRef={(el) => {
+                cardRefs.current[service.id] = el;
+              }}
+              onSelectService={onSelectService}
+              onBookService={onBookService}
+            />
+          ))}
+        </div>
 
         {/* Bottom Clinical Guidance Bar */}
         <div className="mt-8 sm:mt-10 rounded-3xl bg-white/95 backdrop-blur-sm border border-[#D9EAF5] shadow-soft p-5 sm:px-7 sm:py-5 flex flex-col sm:flex-row items-center justify-between gap-4">

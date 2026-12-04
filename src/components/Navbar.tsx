@@ -14,7 +14,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onBookClick }) => {
     const handleScroll = () => {
       setScrolled(window.scrollY > 15);
     };
-    window.addEventListener("scroll", handleScroll);
+    window.addEventListener("scroll", handleScroll, { passive: true });
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
@@ -207,7 +207,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onBookClick }) => {
           role="dialog"
           aria-modal="true"
           aria-label="Mobile Navigation"
-          className="fixed inset-0 z-[60] bg-black/45 backdrop-blur-sm lg:hidden animate-fadeIn"
+          className="fixed inset-0 z-[60] bg-black/50 lg:hidden animate-fadeIn"
           onClick={() => setMobileMenuOpen(false)}
         >
           <div
