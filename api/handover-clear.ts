@@ -20,6 +20,7 @@ export async function POST(request: Request) {
       sql`DELETE FROM clinic_patients`,
       sql`DELETE FROM clinic_payment_requests`,
       sql`DELETE FROM clinic_payment_transactions`,
+      sql`DELETE FROM clinic_notifications`,
     ]);
 
     return jsonResponse({

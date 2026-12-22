@@ -5,7 +5,7 @@ import {
   errorResponse,
   isStaffAuthorized,
 } from "./_db.js";
-import type { PaymentRequest, PaymentTransaction, DoctorPaymentSettings } from "../src/types";
+import type { PaymentRequest, PaymentTransaction, DoctorPaymentSettings } from "../src/types/index.js";
 
 export async function GET(request: Request) {
   try {

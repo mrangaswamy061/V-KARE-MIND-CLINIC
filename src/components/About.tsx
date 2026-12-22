@@ -11,7 +11,7 @@ export const About: React.FC = () => {
           <motion.div
             initial={{ opacity: 0, x: -20 }}
             whileInView={{ opacity: 1, x: 0 }}
-            viewport={{ once: true }}
+            viewport={{ once: true, amount: 0.05 }}
             transition={{ duration: 0.55 }}
             className="lg:col-span-5 order-2 lg:order-1 pb-6 sm:pb-0"
           >
@@ -20,6 +20,8 @@ export const About: React.FC = () => {
                 <img
                   src="/about_consultation.jpg"
                   alt="V-KARE Mind & Brain Clinic consultation space"
+                  loading="lazy"
+                  decoding="async"
                   className="w-full h-full object-cover"
                 />
               </div>
@@ -49,7 +51,7 @@ export const About: React.FC = () => {
           <motion.div
             initial={{ opacity: 0, x: 20 }}
             whileInView={{ opacity: 1, x: 0 }}
-            viewport={{ once: true }}
+            viewport={{ once: true, amount: 0.05 }}
             transition={{ duration: 0.55 }}
             className="lg:col-span-7 order-1 lg:order-2"
           >

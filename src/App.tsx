@@ -37,6 +37,7 @@ export default function App() {
   const [requestedServiceId, setRequestedServiceId] = useState<string | null>(null);
   const [preselectedDoctor, setPreselectedDoctor] = useState<string>("");
   const [preselectedService, setPreselectedService] = useState<string>("");
+  const [preselectSeq, setPreselectSeq] = useState<number>(0);
   const [isAdminOpen, setIsAdminOpen] = useState<boolean>(false);
   const [isDoctorPortalOpen, setIsDoctorPortalOpen] = useState<boolean>(false);
   const [patientPaymentId, setPatientPaymentId] = useState<string | null>(null);
@@ -179,6 +180,9 @@ export default function App() {
   const scrollToAppointment = useCallback((doctorName?: string, serviceName?: string) => {
     if (doctorName) setPreselectedDoctor(doctorName);
     if (serviceName) setPreselectedService(serviceName);
+    if (doctorName || serviceName) {
+      setPreselectSeq((n) => n + 1);
+    }
 
     const el = document.getElementById("contact");
     if (el) {
@@ -248,6 +252,7 @@ export default function App() {
         <AppointmentSection
           preselectedDoctor={preselectedDoctor}
           preselectedService={preselectedService}
+          preselectSeq={preselectSeq}
           onSuccess={(data, refId, patientId) => setBookingSuccess({ data, refId, patientId })}
         />
       </main>

@@ -1,4 +1,4 @@
-import { Doctor, Service, Testimonial, CommunityProgram, AwarenessVideo, AwarenessBlog } from "../types";
+import type { Doctor, Service, Testimonial, CommunityProgram, AwarenessVideo, AwarenessBlog } from "../types/index.js";
 
 export const CLINIC_INFO = {
   name: "V-KARE MIND AND BRAIN CLINIC",
@@ -9,6 +9,8 @@ export const CLINIC_INFO = {
   phoneSecondary: "0816-3136697",
   landline: "0816-3136697",
   appointmentAlertPhone: "8317399068",
+  appointmentAlertPhoneSecondary: "9980999068",
+  appointmentAlertPhones: ["8317399068", "9980999068"] as const,
   notificationPhone: "8317399068",
   email: "vkaremind@gmail.com",
   websiteUrl: "https://www.vkaremindclinic.com",

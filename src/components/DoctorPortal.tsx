@@ -67,9 +67,9 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
 }) => {
   const { doctors } = useDynamicData();
   const activeDoctors = doctors.length > 0 ? doctors : DOCTORS;
-  const [selectedDoctorId, setSelectedDoctorId] = useState<string>(activeDoctors[0].id);
+  const [selectedDoctorId, setSelectedDoctorId] = useState<string>(activeDoctors[0]?.id || "");
   const currentDoctor =
-    activeDoctors.find((d) => d.id === selectedDoctorId) || activeDoctors[0];
+    activeDoctors.find((d) => d.id === selectedDoctorId) || activeDoctors[0] || DOCTORS[0];
 
   const [activeTab, setActiveTab] = useState<"settings" | "sessions" | "history">("sessions");
 
@@ -157,8 +157,13 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
   };
 
   const refreshData = () => {
-    // Load pure appointments from localStorage, purging any legacy demo entries and normalizing id/refId
-    const rawApts = JSON.parse(localStorage.getItem("vkare_appointments") || "[]");
+    // Load pure appointments from localStorage safely, purging any legacy demo entries and normalizing id/refId
+    let rawApts: any = [];
+    try {
+      rawApts = JSON.parse(localStorage.getItem("vkare_appointments") || "[]");
+    } catch {
+      rawApts = [];
+    }
     const demoIds = ["VK-2026-9041", "VK-2026-9042", "VK-2026-9043", "VK-2026-9044"];
     const savedApts: AppointmentItem[] = Array.isArray(rawApts)
       ? rawApts
@@ -220,6 +225,23 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
     };
   }, [isOpen, currentDoctor.id]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (previewScreenshot) setPreviewScreenshot(null);
+      else if (selectedAptForPayment) setSelectedAptForPayment(null);
+      else onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isOpen, previewScreenshot, selectedAptForPayment, onClose]);
+
   if (!isOpen) return null;
 
   const handleVerifyPassword = (e: React.FormEvent) => {
@@ -240,7 +262,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
   if (!isAuthenticated) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4">
-        <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-[#D9EAF5] overflow-hidden p-6 sm:p-8 text-center animate-in fade-in zoom-in-95 duration-200">
+        <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-[#D9EAF5] overflow-hidden p-6 sm:p-8 text-center animate-fadeIn">
           <div className="w-14 h-14 rounded-2xl bg-[#EAF5FC] text-[#123B66] mx-auto flex items-center justify-center mb-4 border border-[#D9EAF5] shadow-xs">
             <Lock className="w-7 h-7 text-[#087F8C]" />
           </div>
@@ -1239,7 +1261,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({
       {/* ════════════════ COMPLETE SESSION MODAL ════════════════ */}
       {selectedAptForPayment && (
         <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl border border-[#D9EAF5] animate-scaleUp">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl border border-[#D9EAF5] animate-fadeIn">
             <div className="flex items-center justify-between pb-4 border-b border-[#D9EAF5] mb-5">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-[#EAF5FC] flex items-center justify-center text-[#2878B9]">

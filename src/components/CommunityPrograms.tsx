@@ -16,7 +16,7 @@ export const CommunityPrograms: React.FC = () => {
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true }}
+          viewport={{ once: true, amount: 0.05 }}
           transition={{ duration: 0.55 }}
           className="text-center mb-12 sm:mb-14"
         >
@@ -46,6 +46,7 @@ export const CommunityPrograms: React.FC = () => {
                     <img
                       src={program.image}
                       alt={program.title}
+                      loading="lazy"
                       decoding="async"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
@@ -108,7 +109,7 @@ export const CommunityPrograms: React.FC = () => {
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true }}
+          viewport={{ once: true, amount: 0.05 }}
           transition={{ duration: 0.5, delay: 0.2 }}
           className="mt-12 sm:mt-14 bg-gradient-to-r from-[#123B66] to-[#087F8C] rounded-3xl px-5 py-6 sm:px-10 sm:py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5 sm:gap-6 shadow-md text-white"
         >

@@ -47,6 +47,7 @@ export interface AppointmentData {
   parentName?: string;
   phone: string;
   email?: string;
+  reference?: string;
   department: string;
   doctor: string;
   date: string;

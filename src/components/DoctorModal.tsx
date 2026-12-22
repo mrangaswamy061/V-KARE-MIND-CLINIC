@@ -15,6 +15,15 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({ doctor, onClose, onBoo
     setImgFailed(false);
   }, [doctor?.id]);
 
+  useEffect(() => {
+    if (!doctor) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [doctor]);
+
   if (!doctor) return null;
 
   return (

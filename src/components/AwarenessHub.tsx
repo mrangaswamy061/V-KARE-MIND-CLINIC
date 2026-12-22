@@ -57,6 +57,7 @@ const VideoCard: React.FC<AwarenessVideo> = ({
           <img
             src={thumbnail}
             alt={title}
+            loading="lazy"
             decoding="async"
             onError={() => setImgFailed(true)}
             className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 opacity-90"
@@ -121,6 +122,7 @@ const BlogCard: React.FC<BlogCardProps> = ({ onOpen, ...blog }) => {
           <img
             src={thumbnail}
             alt={title}
+            loading="lazy"
             decoding="async"
             onError={() => setImgFailed(true)}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform"
@@ -180,7 +182,7 @@ export const AwarenessHub: React.FC = () => {
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true }}
+          viewport={{ once: true, amount: 0.05 }}
           transition={{ duration: 0.55 }}
           className="text-center mb-10 sm:mb-12"
         >

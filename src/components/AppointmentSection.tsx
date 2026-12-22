@@ -18,16 +18,19 @@ import { useDynamicData } from "../hooks/useDynamicData";
 import { AppointmentData } from "../types";
 import { getNextApptRef, getOrRegisterPatientId } from "../services/appointmentService";
 import { apiJson } from "../services/clinicApi";
+import { ReferenceByField } from "./ReferenceByField";
 
 interface AppointmentSectionProps {
   preselectedDoctor?: string;
   preselectedService?: string;
+  preselectSeq?: number;
   onSuccess: (data: AppointmentData, refId: string, patientId?: string) => void;
 }
 
 export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
   preselectedDoctor,
   preselectedService,
+  preselectSeq,
   onSuccess,
 }) => {
   const { doctors, services } = useDynamicData();
@@ -41,6 +44,7 @@ export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
     parentName: "",
     phone: "",
     email: "",
+    reference: "",
     department: defaultDepartment,
     doctor: preselectedDoctor || defaultDoctor,
     date: "",
@@ -62,7 +66,7 @@ export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
         department: matchedDoc?.department || prev.department,
       }));
     }
-  }, [preselectedDoctor, doctors]);
+  }, [preselectedDoctor, preselectSeq, doctors]);
 
   useEffect(() => {
     if (preselectedService) {
@@ -71,18 +75,36 @@ export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
         department: preselectedService,
       }));
     }
-  }, [preselectedService]);
+  }, [preselectedService, preselectSeq]);
 
-  // Set min date to tomorrow
+  // Keep default doctor/department synced if server list loads before user picks
+  useEffect(() => {
+    setFormData((prev) => ({
+      ...prev,
+      doctor:
+        prev.doctor && doctors.some((d) => d.name === prev.doctor)
+          ? prev.doctor
+          : doctors[0]?.name || prev.doctor,
+      department:
+        prev.department || services[0]?.title || "Psychological Assessment",
+    }));
+  }, [doctors, services]);
+
+  // Set min date to tomorrow in local clinic timezone
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
-  const minDateString = tomorrow.toISOString().split("T")[0];
+  const minDateString = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
 
   const handleInputChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
   ) => {
     const { name, value } = e.target;
-    setFormData((prev) => ({ ...prev, [name]: value }));
+    let nextVal = value;
+    if (name === "phone") {
+      const digits = value.replace(/[^0-9]/g, "");
+      nextVal = digits.length > 10 && digits.startsWith("91") ? digits.slice(-10) : digits.slice(0, 10);
+    }
+    setFormData((prev) => ({ ...prev, [name]: nextVal }));
     if (errors[name]) {
       setErrors((prev) => ({ ...prev, [name]: "" }));
     }
@@ -143,6 +165,8 @@ export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
         age: submittedData.age,
         gender: submittedData.gender,
         parentName: submittedData.parentName,
+        reference: submittedData.reference,
+        register: false,
       });
       record = {
         ...submittedData,
@@ -178,6 +202,7 @@ export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
       parentName: "",
       phone: "",
       email: "",
+      reference: "",
       department: defaultDepartment,
       doctor: defaultDoctor,
       date: "",
@@ -358,7 +383,8 @@ export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
                       value={formData.phone}
                       onChange={handleInputChange}
                       placeholder="10-digit mobile number"
-                      maxLength={10}
+                      maxLength={16}
+                      inputMode="tel"
                       className={`w-full pl-10 pr-4 py-3 rounded-xl border ${
                         errors.phone ? "border-red-400 bg-red-50/20" : "border-[#D9EAF5] bg-[#EAF5FC]/20"
                       } text-sm text-[#26384A] placeholder-[#26384A]/40 focus:outline-none focus:border-[#2878B9] focus:ring-1 focus:ring-[#2878B9] transition-all`}
@@ -493,6 +519,18 @@ export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
                   </select>
                 </div>
               </div>
+
+              {/* Reference By */}
+              <ReferenceByField
+                idPrefix="appt"
+                value={formData.reference || ""}
+                onChange={(val) =>
+                  setFormData((prev) => ({
+                    ...prev,
+                    reference: val,
+                  }))
+                }
+              />
 
               {/* Message (Optional) */}
               <div>

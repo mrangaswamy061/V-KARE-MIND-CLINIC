@@ -49,12 +49,16 @@ export async function apiJson<T>(
     try {
       data = JSON.parse(text);
     } catch {
-      data = null;
+      throw new Error(`Unexpected non-JSON response (${res.status})`);
     }
   }
 
   if (!res.ok) {
     throw new Error(data?.error || `Request failed (${res.status})`);
+  }
+
+  if (data === null) {
+    throw new Error(`Empty response (${res.status})`);
   }
 
   return data as T;

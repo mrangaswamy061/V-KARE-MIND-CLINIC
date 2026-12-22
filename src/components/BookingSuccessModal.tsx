@@ -1,8 +1,13 @@
 import React, { useState } from "react";
-import { MessageSquare, Phone, X, Calendar, User, Clock, ShieldCheck, Bell } from "lucide-react";
+import { MessageSquare, Phone, X, Calendar, User, Clock, ShieldCheck, Bell, UserCheck } from "lucide-react";
 import { AppointmentData } from "../types";
 import { CLINIC_INFO } from "../data/clinicData";
-import { handleDesktopSmsClick } from "../services/appointmentService";
+import {
+  NOTIFICATION_PHONES,
+  buildBookingAlertSmsText,
+  buildBookingAlertWhatsAppText,
+  handleDesktopSmsClick,
+} from "../services/appointmentService";
 
 interface BookingSuccessModalProps {
   data: AppointmentData | null;
@@ -17,37 +22,36 @@ export const BookingSuccessModal: React.FC<BookingSuccessModalProps> = ({
   patientId,
   onClose,
 }) => {
-  const [smsCopiedNotice, setSmsCopiedNotice] = useState(false);
+  const [smsCopiedPhone, setSmsCopiedPhone] = useState<string | null>(null);
 
   if (!data) return null;
 
-  const NOTIFICATION_PHONE = CLINIC_INFO.appointmentAlertPhone || "8317399068";
+  const alertPhones =
+    CLINIC_INFO.appointmentAlertPhones && CLINIC_INFO.appointmentAlertPhones.length > 0
+      ? [...CLINIC_INFO.appointmentAlertPhones]
+      : [...NOTIFICATION_PHONES];
   const displayPatientId = patientId || data.patientId || "VK-P001";
 
-  const notificationMessage = encodeURIComponent(
-    `🚨 *NEW APPOINTMENT BOOKING - PENDING ADMIN APPROVAL*\n\n` +
-    `• *Patient ID:* ${displayPatientId}\n` +
-    `• *Appt Ref:* ${refId}\n` +
-    `• *Status:* 🟡 Pending Admin Approval\n` +
-    `• *Patient Name:* ${data.patientName}\n` +
-    (data.age ? `• *Age:* ${data.age} yrs\n` : "") +
-    (data.gender ? `• *Gender:* ${data.gender}\n` : "") +
-    (data.parentName ? `• *Parent/Guardian:* ${data.parentName}\n` : "") +
-    `• *Phone:* ${data.phone}\n` +
-    (data.email ? `• *Email:* ${data.email}\n` : "") +
-    `• *Doctor:* ${data.doctor}\n` +
-    `• *Department:* ${data.department}\n` +
-    `• *Date:* ${data.date}\n` +
-    `• *Time Slot:* ${data.timeSlot}\n` +
-    `• *Mode:* ${data.consultationType}\n` +
-    (data.message ? `• *Notes:* ${data.message}\n` : "") +
-    `\nPlease review and approve in V-KARE Admin Portal: https://www.vkaremindclinic.com/#admin`
-  );
+  const alertPayload = {
+    refId,
+    patientId: displayPatientId,
+    patientName: data.patientName,
+    age: data.age,
+    gender: data.gender,
+    parentName: data.parentName,
+    phone: data.phone,
+    email: data.email,
+    reference: data.reference,
+    doctor: data.doctor,
+    department: data.department,
+    date: data.date,
+    timeSlot: data.timeSlot,
+    consultationType: data.consultationType,
+    message: data.message,
+  };
 
-  const cleanSmsText = `V-KARE HELP DESK ALERT: New booking pending approval. Ref: ${refId}, Patient ID: ${displayPatientId}, Patient: ${data.patientName} (${data.phone}), Doctor: ${data.doctor}, Date: ${data.date} (${data.timeSlot}), Mode: ${data.consultationType}. Notes: ${data.message || "None"}.`;
-  
-  const whatsappNotificationUrl = `https://api.whatsapp.com/send?phone=91${NOTIFICATION_PHONE}&text=${notificationMessage}`;
-  const smsNotificationUrl = `sms:+91${NOTIFICATION_PHONE}?&body=${encodeURIComponent(cleanSmsText)}`;
+  const notificationMessage = encodeURIComponent(buildBookingAlertWhatsAppText(alertPayload));
+  const cleanSmsText = buildBookingAlertSmsText(alertPayload);
 
   return (
     <div
@@ -102,14 +106,19 @@ export const BookingSuccessModal: React.FC<BookingSuccessModalProps> = ({
                 <Bell className="w-4 h-4" />
               </div>
               <div className="text-xs min-w-0">
-                <div className="font-bold text-[#123B66]">
-                  Clinic Help Desk:{" "}
-                  <a href={`tel:+91${NOTIFICATION_PHONE}`} className="underline">
-                    +91 {NOTIFICATION_PHONE}
-                  </a>
+                <div className="font-bold text-[#123B66] flex flex-wrap items-center gap-1">
+                  <span>Clinic Help Desk:</span>
+                  {alertPhones.map((num, idx) => (
+                    <React.Fragment key={num}>
+                      {idx > 0 && <span className="text-[#123B66]/50">/</span>}
+                      <a href={`tel:+91${num}`} className="underline">
+                        +91 {num}
+                      </a>
+                    </React.Fragment>
+                  ))}
                 </div>
                 <div className="text-amber-800 text-[11px]">
-                  Send instant notification so reception can approve your slot
+                  Instant booking alert logged for reception desk approval
                 </div>
               </div>
             </div>
@@ -151,6 +160,15 @@ export const BookingSuccessModal: React.FC<BookingSuccessModalProps> = ({
               <span className="font-semibold text-[#123B66] text-right">{data.phone}</span>
             </div>
 
+            {data.reference && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#D9EAF5]">
+                <span className="text-[#26384A]/60 flex items-center gap-1.5">
+                  <UserCheck className="w-3.5 h-3.5 text-[#087F8C]" /> Reference By:
+                </span>
+                <span className="font-semibold text-[#123B66] text-right">{data.reference}</span>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#D9EAF5]">
               <span className="text-[#26384A]/60 flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-[#087F8C]" /> Doctor & Dept:
@@ -180,39 +198,49 @@ export const BookingSuccessModal: React.FC<BookingSuccessModalProps> = ({
             </span>
           </div>
 
-          {/* Quick Actions to Help Desk */}
+          {/* Quick Actions to Help Desk (8317399068 / 9980999068) */}
           <div className="space-y-2 pt-1">
             <span className="text-[10px] font-bold uppercase tracking-wider text-[#123B66]/70 block mb-1">
-              Notify Help Desk to Fast-Track Approval (+91 {NOTIFICATION_PHONE}):
+              Notify Help Desk to Fast-Track Approval ({alertPhones.join(" / ")}):
             </span>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <a
-                href={whatsappNotificationUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="py-3 px-3 rounded-xl bg-[#25D366] hover:bg-[#1ebd5a] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
-              >
-                <MessageSquare className="w-4 h-4" />
-                <span>Notify Help Desk (WhatsApp)</span>
-              </a>
+            <div className="space-y-2">
+              {alertPhones.map((num, idx) => {
+                const whatsappUrl = `https://api.whatsapp.com/send?phone=91${num}&text=${notificationMessage}`;
+                const smsUrl = `sms:+91${num}?&body=${encodeURIComponent(cleanSmsText)}`;
+                return (
+                  <div key={num} className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <a
+                      href={whatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="py-2.5 px-3 rounded-xl bg-[#25D366] hover:bg-[#1ebd5a] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                    >
+                      <MessageSquare className="w-4 h-4 flex-shrink-0" />
+                      <span>WhatsApp Desk {idx + 1} ({num})</span>
+                    </a>
 
-              <a
-                href={smsNotificationUrl}
-                onClick={(e) =>
-                  handleDesktopSmsClick(e, cleanSmsText, () => {
-                    setSmsCopiedNotice(true);
-                    setTimeout(() => setSmsCopiedNotice(false), 3000);
-                  })
-                }
-                className="py-3 px-3 rounded-xl bg-[#123B66] hover:bg-[#0c2847] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
-              >
-                <Bell className="w-4 h-4" />
-                <span>{smsCopiedNotice ? "SMS Text Copied!" : "Notify Help Desk (SMS)"}</span>
-              </a>
+                    <a
+                      href={smsUrl}
+                      onClick={(e) =>
+                        handleDesktopSmsClick(e, cleanSmsText, () => {
+                          setSmsCopiedPhone(num);
+                          setTimeout(() => setSmsCopiedPhone(null), 3000);
+                        })
+                      }
+                      className="py-2.5 px-3 rounded-xl bg-[#123B66] hover:bg-[#0c2847] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Bell className="w-4 h-4 flex-shrink-0" />
+                      <span>
+                        {smsCopiedPhone === num ? "SMS Text Copied!" : `SMS Desk ${idx + 1} (${num})`}
+                      </span>
+                    </a>
+                  </div>
+                );
+              })}
             </div>
-            {smsCopiedNotice && (
+            {smsCopiedPhone && (
               <p className="text-[11px] text-[#087F8C] text-center font-medium">
-                SMS notification text copied to clipboard for desktop. On mobile, this opens your SMS app directly.
+                SMS notification text for {smsCopiedPhone} copied to clipboard for desktop. On mobile, this opens your SMS app directly.
               </p>
             )}
 

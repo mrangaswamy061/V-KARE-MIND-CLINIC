@@ -48,7 +48,7 @@ export const WhyChoose: React.FC = () => {
               key={item.title}
               initial={{ opacity: 0, y: 15 }}
               whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true }}
+              viewport={{ once: true, amount: 0.05 }}
               transition={{ duration: 0.4, delay: idx * 0.08 }}
               className="bg-white p-6 sm:p-7 rounded-3xl border border-[#D9EAF5] shadow-soft hover:shadow-card-hover transition-all duration-300 group hover:-translate-y-1 flex flex-col justify-between"
             >

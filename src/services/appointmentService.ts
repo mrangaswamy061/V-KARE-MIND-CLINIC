@@ -3,6 +3,83 @@
 export const APPOINTMENTS_STORAGE_KEY = "vkare_appointments";
 export const REGISTERED_PATIENTS_KEY = "vkare_registered_patients";
 export const NOTIFICATION_PHONE = "8317399068";
+export const NOTIFICATION_PHONES = ["8317399068", "9980999068"] as const;
+
+export const REFERENCE_BY_OPTIONS = ["Self", "Doctor", "Social Media", "Others"] as const;
+export type ReferenceByOption = (typeof REFERENCE_BY_OPTIONS)[number];
+
+export function formatReferenceValue(option: string, customText?: string): string {
+  const cleanOption = (option || "").trim();
+  if (!cleanOption) return "";
+  if (cleanOption === "Others") {
+    const detail = (customText || "").trim();
+    return detail ? `Others: ${detail}` : "Others";
+  }
+  return cleanOption;
+}
+
+export function splitReferenceValue(value?: string): { option: string; customText: string } {
+  const raw = (value || "").trim();
+  if (!raw) return { option: "", customText: "" };
+  if (raw === "Self" || raw === "Doctor" || raw === "Social Media") {
+    return { option: raw, customText: "" };
+  }
+  if (/^others\s*:\s*/i.test(raw)) {
+    return { option: "Others", customText: raw.replace(/^others\s*:\s*/i, "").trim() };
+  }
+  if (raw.toLowerCase() === "others") {
+    return { option: "Others", customText: "" };
+  }
+  return { option: "Others", customText: raw };
+}
+
+export interface BookingAlertPayload {
+  refId: string;
+  patientId?: string;
+  patientName: string;
+  age?: string;
+  gender?: string;
+  parentName?: string;
+  phone: string;
+  email?: string;
+  reference?: string;
+  doctor: string;
+  department: string;
+  date: string;
+  timeSlot: string;
+  consultationType: string;
+  message?: string;
+}
+
+export function buildBookingAlertWhatsAppText(data: BookingAlertPayload): string {
+  const displayPatientId = data.patientId || "VK-P001";
+  return (
+    `🚨 *NEW APPOINTMENT BOOKING - PENDING ADMIN APPROVAL*\n\n` +
+    `• *Patient ID:* ${displayPatientId}\n` +
+    `• *Appt Ref:* ${data.refId}\n` +
+    `• *Status:* 🟡 Pending Admin Approval\n` +
+    `• *Patient Name:* ${data.patientName}\n` +
+    (data.age ? `• *Age:* ${data.age} yrs\n` : "") +
+    (data.gender ? `• *Gender:* ${data.gender}\n` : "") +
+    (data.parentName ? `• *Parent/Guardian:* ${data.parentName}\n` : "") +
+    `• *Phone:* ${data.phone}\n` +
+    (data.email ? `• *Email:* ${data.email}\n` : "") +
+    (data.reference ? `• *Reference By:* ${data.reference}\n` : "") +
+    `• *Doctor:* ${data.doctor}\n` +
+    `• *Department:* ${data.department}\n` +
+    `• *Date:* ${data.date}\n` +
+    `• *Time Slot:* ${data.timeSlot}\n` +
+    `• *Mode:* ${data.consultationType}\n` +
+    (data.message ? `• *Notes:* ${data.message}\n` : "") +
+    `\nPlease review and approve in V-KARE Admin Portal: https://www.vkaremindclinic.com/#admin`
+  );
+}
+
+export function buildBookingAlertSmsText(data: BookingAlertPayload): string {
+  const displayPatientId = data.patientId || "VK-P001";
+  const refPart = data.reference ? `, Ref By: ${data.reference}` : "";
+  return `V-KARE ALERT: New booking pending approval. Ref: ${data.refId}, Patient ID: ${displayPatientId}, Patient: ${data.patientName} (${data.phone}), Doctor: ${data.doctor}, Date: ${data.date} (${data.timeSlot}), Mode: ${data.consultationType}${refPart}. Notes: ${data.message || "None"}.`;
+}
 
 const MONTH_ABBRS = [
   "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
@@ -92,6 +169,25 @@ export function formatPatientId(num: number): string {
   return `VK-P${String(num).padStart(3, "0")}`;
 }
 
+export function isExistingPatientId(id?: string): boolean {
+  return Boolean(id && /^VK(?:-P)?\d+(?:-[A-Z0-9]+)?$/i.test(id.trim()));
+}
+
+export function getNextPatientNumber(existingIds: Array<string | undefined>): number {
+  let maxNum = 0;
+  for (const rawId of existingIds) {
+    if (!rawId) continue;
+    const match = rawId.trim().match(/^VK(?:-P)?(\d+)/i);
+    if (match && match[1]) {
+      const n = parseInt(match[1], 10);
+      if (!isNaN(n) && n > maxNum) {
+        maxNum = n;
+      }
+    }
+  }
+  return Math.max(maxNum, existingIds.length) + 1;
+}
+
 /**
  * Retrieve or allocate persistent patient ID from registered patients
  */
@@ -129,6 +225,38 @@ export function handleDesktopSmsClick(
   }
 }
 
+export function isSamePatientName(a?: string, b?: string): boolean {
+  const na = (a || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const nb = (b || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+
+  const compactA = na.replace(/[^a-z0-9]/g, "");
+  const compactB = nb.replace(/[^a-z0-9]/g, "");
+  if (!compactA || !compactB) return false;
+  if (compactA === compactB) return true;
+
+  const shorter = compactA.length <= compactB.length ? compactA : compactB;
+  const longer = compactA.length <= compactB.length ? compactB : compactA;
+  if (shorter.length >= 4 && (longer.startsWith(shorter) || longer.includes(shorter))) {
+    return true;
+  }
+
+  // Handle minor spelling/vowel variations on the same patient record (e.g. "P Ramkrishna" vs "Ramakrishna")
+  const tokensA = na.split(/[^a-z0-9]+/).filter((t) => t.length >= 4);
+  const tokensB = nb.split(/[^a-z0-9]+/).filter((t) => t.length >= 4);
+  const stripVowels = (s: string) => s.replace(/[aeiou]/g, "");
+  for (const ta of tokensA) {
+    for (const tb of tokensB) {
+      if (ta === tb) return true;
+      const ca = stripVowels(ta);
+      const cb = stripVowels(tb);
+      if (ca.length >= 4 && ca === cb) return true;
+    }
+  }
+  return false;
+}
+
 export function getOrRegisterPatientId(
   patientName: string,
   phone: string,
@@ -140,56 +268,87 @@ export function getOrRegisterPatientId(
     age?: string;
     gender?: string;
     parentName?: string;
+    reference?: string;
+    register?: boolean;
   }
 ): string {
   const cleanPhone = (phone || "").trim().replace(/[^0-9]/g, "");
   const cleanName = (patientName || "").trim();
+  const shouldRegister = extra?.register !== false;
 
   try {
     const regRaw = localStorage.getItem(REGISTERED_PATIENTS_KEY);
     const regList = regRaw ? JSON.parse(regRaw) : [];
+    const aptRaw = localStorage.getItem(APPOINTMENTS_STORAGE_KEY);
+    const aptList = aptRaw ? JSON.parse(aptRaw) : [];
 
     if (Array.isArray(regList)) {
-      // Find existing by exact phone or case-insensitive name
+      // Find existing by phone + matching name, or exact name when phone is missing
       const existingIdx = regList.findIndex((p: any) => {
         const pPhone = (p.phone || "").replace(/[^0-9]/g, "");
-        return (cleanPhone && pPhone === cleanPhone) || (cleanName && p.name.toLowerCase() === cleanName.toLowerCase());
+        if (cleanPhone && pPhone) {
+          return pPhone === cleanPhone && isSamePatientName(p.name, cleanName);
+        }
+        return isSamePatientName(p.name, cleanName);
       });
 
       if (existingIdx >= 0) {
         const existing = regList[existingIdx];
-        const pId = existing.regId && existing.regId.startsWith("VK-P")
+        const pId = isExistingPatientId(existing.regId)
           ? existing.regId
           : formatPatientId(existingIdx + 1);
-        existing.regId = pId;
-        if (extra?.date) existing.lastVisit = extra.date;
-        if (extra?.service) existing.service = extra.service;
-        if (extra?.email) existing.email = extra.email;
-        if (extra?.message) existing.notes = extra.message;
-        if (extra?.age) existing.age = extra.age;
-        if (extra?.gender) existing.gender = extra.gender;
-        if (extra?.parentName) existing.parent = extra.parentName;
-        localStorage.setItem(REGISTERED_PATIENTS_KEY, JSON.stringify(regList));
+        if (shouldRegister) {
+          existing.regId = pId;
+          if (extra?.date) existing.lastVisit = extra.date;
+          if (extra?.service) existing.service = extra.service;
+          if (extra?.email) existing.email = extra.email;
+          if (extra?.message) existing.notes = extra.message;
+          if (extra?.age) existing.age = extra.age;
+          if (extra?.gender) existing.gender = extra.gender;
+          if (extra?.parentName) existing.parent = extra.parentName;
+          if (extra?.reference) existing.reference = extra.reference;
+          localStorage.setItem(REGISTERED_PATIENTS_KEY, JSON.stringify(regList));
+        }
         return pId;
       }
 
-      // New patient registration
-      const nextNum = regList.length + 1;
+      if (!shouldRegister && Array.isArray(aptList)) {
+        const existingApt = aptList.find((a: any) => {
+          const aPhone = String(a?.phone || "").replace(/[^0-9]/g, "");
+          if (cleanPhone && aPhone) {
+            return aPhone === cleanPhone && isSamePatientName(a?.patientName, cleanName);
+          }
+          return isSamePatientName(a?.patientName, cleanName);
+        });
+        if (existingApt && isExistingPatientId(existingApt.patientId)) {
+          return existingApt.patientId;
+        }
+      }
+
+      // New patient ID allocation
+      const allIds = [
+        ...regList.map((p: any) => p?.regId),
+        ...(Array.isArray(aptList) ? aptList.map((a: any) => a?.patientId) : []),
+      ];
+      const nextNum = getNextPatientNumber(allIds);
       const patientId = formatPatientId(nextNum);
-      regList.push({
-        regId: patientId,
-        name: cleanName || `Patient ${nextNum}`,
-        age: extra?.age || "—",
-        gender: extra?.gender || "—",
-        parent: extra?.parentName || "—",
-        address: "Tumkur",
-        phone: cleanPhone || phone,
-        email: extra?.email || "",
-        service: extra?.service || "Mind & Brain Care",
-        lastVisit: extra?.date || new Date().toISOString().split("T")[0],
-        notes: extra?.message || "Clinic Consultation Booking",
-      });
-      localStorage.setItem(REGISTERED_PATIENTS_KEY, JSON.stringify(regList));
+      if (shouldRegister) {
+        regList.push({
+          regId: patientId,
+          name: cleanName || `Patient ${nextNum}`,
+          age: extra?.age || "—",
+          gender: extra?.gender || "—",
+          parent: extra?.parentName || "—",
+          address: "Tumkur",
+          phone: cleanPhone || phone,
+          email: extra?.email || "",
+          reference: extra?.reference || "",
+          service: extra?.service || "Mind & Brain Care",
+          lastVisit: extra?.date || new Date().toISOString().split("T")[0],
+          notes: extra?.message || "Clinic Consultation Booking",
+        });
+        localStorage.setItem(REGISTERED_PATIENTS_KEY, JSON.stringify(regList));
+      }
       return patientId;
     }
   } catch {}

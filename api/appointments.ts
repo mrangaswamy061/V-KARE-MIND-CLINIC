@@ -5,7 +5,14 @@ import {
   errorResponse,
   isStaffAuthorized,
 } from "./_db.js";
-import { formatApptRef, formatPatientId } from "../src/services/appointmentService.js";
+import {
+  formatApptRef,
+  formatPatientId,
+  getNextPatientNumber,
+  isSamePatientName,
+  NOTIFICATION_PHONES,
+} from "../src/services/appointmentService.js";
+import { dispatchNewBookingNotification } from "./_notify.js";
 
 export async function GET(request: Request) {
   if (!isStaffAuthorized(request)) {
@@ -44,7 +51,7 @@ export async function POST(request: Request) {
     }
 
     const sql = getSql();
-    const existingApts = await sql`SELECT id, ref_id FROM clinic_appointments`;
+    const existingApts = await sql`SELECT id, ref_id, patient_id, patient_name, phone, status FROM clinic_appointments`;
 
     let maxSerial = existingApts.length;
     for (const row of existingApts) {
@@ -63,30 +70,63 @@ export async function POST(request: Request) {
     let matchedPatient: any = null;
     for (const pRow of existingPatients) {
       const pPhone = String(pRow.phone || "").replace(/[^0-9]/g, "");
-      const pName = String(pRow.name || "").trim().toLowerCase();
-      if ((cleanPhone && pPhone === cleanPhone) || pName === patientName.toLowerCase()) {
+      const pName = String(pRow.name || "").trim();
+      if (cleanPhone && pPhone) {
+        if (pPhone === cleanPhone && isSamePatientName(pName, patientName)) {
+          matchedPatient = pRow.data;
+          break;
+        }
+      } else if (isSamePatientName(pName, patientName)) {
         matchedPatient = pRow.data;
         break;
       }
     }
 
-    const patientId = matchedPatient?.regId || formatPatientId(existingPatients.length + 1);
+    let pendingMatchedPatientId = "";
+    if (!matchedPatient) {
+      for (const aRow of existingApts) {
+        const aPhone = String(aRow.phone || "").replace(/[^0-9]/g, "");
+        const aName = String(aRow.patient_name || "").trim();
+        if (cleanPhone && aPhone) {
+          if (aPhone === cleanPhone && isSamePatientName(aName, patientName) && aRow.patient_id) {
+            pendingMatchedPatientId = String(aRow.patient_id);
+            break;
+          }
+        } else if (isSamePatientName(aName, patientName) && aRow.patient_id) {
+          pendingMatchedPatientId = String(aRow.patient_id);
+          break;
+        }
+      }
+    }
+
+    const allKnownIds = [
+      ...existingPatients.map((p: any) => String(p.reg_id || "")),
+      ...existingApts.map((a: any) => String(a.patient_id || "")),
+    ];
+    const nextNum = getNextPatientNumber(allKnownIds);
+    const patientId = matchedPatient?.regId || pendingMatchedPatientId || formatPatientId(nextNum);
     const patientRecord = {
       regId: patientId,
       name: matchedPatient?.name || patientName,
       age: body?.age || matchedPatient?.age || "—",
       gender: body?.gender || matchedPatient?.gender || "—",
       parent: body?.parentName || matchedPatient?.parent || "—",
-      address: matchedPatient?.address || "Tumkur",
+      father: body?.father || matchedPatient?.father || "",
+      mother: body?.mother || matchedPatient?.mother || "",
+      address: body?.address || matchedPatient?.address || "Tumkur",
       phone: cleanPhone || phone,
       email: body?.email || matchedPatient?.email || "",
+      reference: body?.reference || matchedPatient?.reference || "",
       service: body?.department || matchedPatient?.service || "Mind & Brain Care",
+      consultantDoctor: body?.doctor || matchedPatient?.consultantDoctor || "",
       lastVisit: body?.date || new Date().toISOString().split("T")[0],
       notes: body?.message || matchedPatient?.notes || "Clinic Consultation Booking",
     };
 
     const createdAt = new Date().toISOString();
     const status = isStaffAuthorized(request) && body?.status ? String(body.status) : "Pending";
+    const isApprovedStatus = status === "Confirmed" || status === "Completed";
+    const reference = String(body?.reference || "").trim();
     const appointmentRecord = {
       patientName,
       age: body?.age || "",
@@ -94,6 +134,7 @@ export async function POST(request: Request) {
       parentName: body?.parentName || "",
       phone,
       email: body?.email || "",
+      reference,
       doctor: String(body?.doctor || ""),
       department: String(body?.department || ""),
       date: String(body?.date || ""),
@@ -107,8 +148,16 @@ export async function POST(request: Request) {
       createdAt,
     };
 
-    await sql.transaction([
+    const ops: ReturnType<typeof sql>[] = [
       sql`
+        INSERT INTO clinic_appointments (id, ref_id, patient_id, patient_name, phone, doctor, department, appt_date, status, created_at, data)
+        VALUES (${refId}, ${refId}, ${patientId}, ${patientName}, ${phone}, ${appointmentRecord.doctor}, ${appointmentRecord.department}, ${appointmentRecord.date}, ${status}, ${createdAt}, ${JSON.stringify(appointmentRecord)}::jsonb)
+      `,
+    ];
+
+    // Only persist patient details into clinic_patients once approved/confirmed
+    if (isApprovedStatus) {
+      ops.unshift(sql`
         INSERT INTO clinic_patients (reg_id, name, phone, service, last_visit, data)
         VALUES (${patientRecord.regId}, ${patientRecord.name}, ${patientRecord.phone}, ${patientRecord.service}, ${patientRecord.lastVisit}, ${JSON.stringify(patientRecord)}::jsonb)
         ON CONFLICT (reg_id) DO UPDATE SET
@@ -118,19 +167,37 @@ export async function POST(request: Request) {
           last_visit = EXCLUDED.last_visit,
           data = EXCLUDED.data,
           updated_at = NOW()
-      `,
-      sql`
-        INSERT INTO clinic_appointments (id, ref_id, patient_id, patient_name, phone, doctor, department, appt_date, status, created_at, data)
-        VALUES (${refId}, ${refId}, ${patientId}, ${patientName}, ${phone}, ${appointmentRecord.doctor}, ${appointmentRecord.department}, ${appointmentRecord.date}, ${status}, ${createdAt}, ${JSON.stringify(appointmentRecord)}::jsonb)
-      `,
-    ]);
+      `);
+    }
+
+    await sql.transaction(ops);
+
+    const notificationDispatch = await dispatchNewBookingNotification(sql, {
+      refId,
+      patientId,
+      patientName,
+      age: body?.age || "",
+      gender: body?.gender || "",
+      parentName: body?.parentName || "",
+      phone,
+      email: body?.email || "",
+      reference,
+      doctor: appointmentRecord.doctor,
+      department: appointmentRecord.department,
+      date: appointmentRecord.date,
+      timeSlot: appointmentRecord.timeSlot,
+      consultationType: appointmentRecord.consultationType,
+      message: appointmentRecord.message,
+    });
 
     return jsonResponse({
       ok: true,
       refId,
       patientId,
       appointment: appointmentRecord,
-      patient: patientRecord,
+      patient: isApprovedStatus ? patientRecord : undefined,
+      notificationTargets: [...NOTIFICATION_PHONES],
+      notificationDispatch,
     });
   } catch (err) {
     console.error("POST /api/appointments failed:", err);
@@ -160,18 +227,106 @@ export async function PATCH(request: Request) {
     const merged = {
       ...(rows[0].data as Record<string, unknown>),
       ...(body?.updates || {}),
-    };
+    } as Record<string, any>;
 
-    await sql`
+    const nextStatus = String(merged.status || "Pending");
+    const isApprovedStatus = nextStatus === "Confirmed" || nextStatus === "Completed";
+    let savedPatient: Record<string, any> | undefined;
+
+    const ops: ReturnType<typeof sql>[] = [];
+
+    if (isApprovedStatus) {
+      const cleanPhone = String(merged.phone || "").replace(/[^0-9]/g, "");
+      const patientName = String(merged.patientName || "").trim();
+      const existingPatients = await sql`SELECT reg_id, name, phone, data FROM clinic_patients ORDER BY reg_id ASC`;
+
+      let matchedPatient: any = null;
+      let aptPidOwnedByOther = false;
+      const aptPid = String(merged.patientId || "").trim().toUpperCase();
+
+      for (const pRow of existingPatients) {
+        const rowRegId = String(pRow.reg_id || "").trim().toUpperCase();
+        const pPhone = String(pRow.phone || "").replace(/[^0-9]/g, "");
+        const pName = String(pRow.name || "").trim();
+        if (aptPid && rowRegId === aptPid) {
+          if (isSamePatientName(pName, patientName)) {
+            matchedPatient = pRow.data;
+            break;
+          } else {
+            aptPidOwnedByOther = true;
+          }
+        }
+        if (cleanPhone && pPhone && pPhone === cleanPhone && isSamePatientName(pName, patientName)) {
+          matchedPatient = pRow.data;
+          break;
+        }
+        if (!cleanPhone && patientName && isSamePatientName(pName, patientName)) {
+          matchedPatient = pRow.data;
+          break;
+        }
+      }
+
+      const nextNum = getNextPatientNumber(existingPatients.map((p: any) => String(p.reg_id || "")));
+      const candidatePid = aptPidOwnedByOther ? "" : String(merged.patientId || "").trim();
+      const patientId = matchedPatient?.regId || candidatePid || formatPatientId(nextNum);
+      merged.patientId = patientId;
+
+      const approvedVisitCountRows = await sql`
+        SELECT COUNT(*)::int AS cnt FROM clinic_appointments
+        WHERE (patient_id = ${patientId} OR (${cleanPhone} <> '' AND regexp_replace(phone, '[^0-9]', '', 'g') = ${cleanPhone}))
+          AND status IN ('Confirmed', 'Completed')
+          AND id <> ${String(rows[0].id)}
+      `;
+      const priorVisits = Number(approvedVisitCountRows[0]?.cnt || 0);
+      const visitCount = Math.max(priorVisits + 1, Number(matchedPatient?.visitCount || 0) || 1);
+
+      savedPatient = {
+        regId: patientId,
+        name: patientName || matchedPatient?.name || "Patient",
+        age: merged.age || matchedPatient?.age || "—",
+        gender: merged.gender || matchedPatient?.gender || "—",
+        parent: merged.parentName || matchedPatient?.parent || "—",
+        father: merged.father || matchedPatient?.father || "",
+        mother: merged.mother || matchedPatient?.mother || "",
+        address: merged.address || matchedPatient?.address || "Tumkur",
+        phone: cleanPhone || String(merged.phone || "") || matchedPatient?.phone || "",
+        email: merged.email || matchedPatient?.email || "",
+        reference: merged.reference || matchedPatient?.reference || "",
+        service: merged.department || matchedPatient?.service || "Mind & Brain Care",
+        consultantDoctor: merged.doctor || matchedPatient?.consultantDoctor || "",
+        visitCount,
+        lastVisit: merged.date || matchedPatient?.lastVisit || new Date().toISOString().split("T")[0],
+        nextAppointment: merged.nextAppointment || matchedPatient?.nextAppointment || "",
+        paymentStatus: merged.paymentStatus || matchedPatient?.paymentStatus || "",
+        notes: merged.message || merged.doctorNotes || matchedPatient?.notes || "Clinic Consultation Booking",
+      };
+
+      ops.push(sql`
+        INSERT INTO clinic_patients (reg_id, name, phone, service, last_visit, data)
+        VALUES (${savedPatient.regId}, ${savedPatient.name}, ${savedPatient.phone}, ${savedPatient.service}, ${savedPatient.lastVisit}, ${JSON.stringify(savedPatient)}::jsonb)
+        ON CONFLICT (reg_id) DO UPDATE SET
+          name = EXCLUDED.name,
+          phone = EXCLUDED.phone,
+          service = EXCLUDED.service,
+          last_visit = EXCLUDED.last_visit,
+          data = EXCLUDED.data,
+          updated_at = NOW()
+      `);
+    }
+
+    ops.unshift(sql`
       UPDATE clinic_appointments
       SET
-        status = ${String(merged.status || "Pending")},
+        patient_id = ${String(merged.patientId || "")},
+        status = ${nextStatus},
         data = ${JSON.stringify(merged)}::jsonb,
         updated_at = NOW()
       WHERE id = ${String(rows[0].id)}
-    `;
+    `);
 
-    return jsonResponse({ ok: true, appointment: merged });
+    await sql.transaction(ops);
+
+    return jsonResponse({ ok: true, appointment: merged, patient: savedPatient });
   } catch (err) {
     console.error("PATCH /api/appointments failed:", err);
     return errorResponse("Failed to update appointment.", 500);

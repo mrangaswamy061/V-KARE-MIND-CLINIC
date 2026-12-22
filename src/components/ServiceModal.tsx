@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { Service } from "../types";
 import { X, CheckCircle2, AlertCircle, ArrowRight, Sparkles } from "lucide-react";
 
@@ -9,6 +9,15 @@ interface ServiceModalProps {
 }
 
 export const ServiceModal: React.FC<ServiceModalProps> = ({ service, onClose, onBook }) => {
+  useEffect(() => {
+    if (!service) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [service]);
+
   if (!service) return null;
 
   return (

@@ -12,7 +12,7 @@ export const Stats: React.FC = () => {
               key={stat.label}
               initial={{ opacity: 0, y: 15 }}
               whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true }}
+              viewport={{ once: true, amount: 0.05 }}
               transition={{ duration: 0.5, delay: idx * 0.1 }}
               className={`flex flex-col items-center text-center px-2 lg:px-4 ${
                 idx < 2 ? "pb-4 border-b border-[#D9EAF5] lg:pb-0 lg:border-b-0" : ""

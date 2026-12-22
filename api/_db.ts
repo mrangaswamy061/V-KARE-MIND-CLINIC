@@ -6,7 +6,7 @@ import {
   DEFAULT_AWARENESS_VIDEOS,
   DEFAULT_AWARENESS_BLOGS,
 } from "../src/data/clinicData.js";
-import type { DoctorPaymentSettings, SessionTypeFee } from "../src/types";
+import type { DoctorPaymentSettings, SessionTypeFee } from "../src/types/index.js";
 
 export const DEFAULT_SESSION_FEES: SessionTypeFee[] = [
   { sessionType: "In-Person (Clinic Visit)", fee: 800 },
@@ -152,6 +152,23 @@ async function initSchemaAndSeed(): Promise<void> {
       upi_reference TEXT,
       verification_status TEXT NOT NULL,
       submitted_at TEXT NOT NULL,
+      data JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS clinic_notifications (
+      id TEXT PRIMARY KEY,
+      ref_id TEXT NOT NULL,
+      patient_id TEXT,
+      patient_name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      targets JSONB NOT NULL,
+      channels JSONB NOT NULL,
+      message TEXT NOT NULL,
+      is_read BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TEXT NOT NULL,
       data JSONB NOT NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )

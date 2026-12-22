@@ -40,7 +40,7 @@ export const GoogleReviews: React.FC = () => {
           className="rounded-3xl overflow-hidden border border-[#D9EAF5] shadow-soft bg-gradient-to-br from-[#EAF5FC] via-white to-[#E9F6F3]/50 p-6 sm:p-10"
           initial={{ opacity: 0, y: 20 }}
           whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true }}
+          viewport={{ once: true, amount: 0.05 }}
           transition={{ duration: 0.5 }}
         >
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">

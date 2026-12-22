@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Calendar,
   Users,
@@ -36,6 +36,7 @@ import {
   Send,
   Copy,
   Menu,
+  FileSpreadsheet,
 } from "lucide-react";
 import { DOCTORS, CLINIC_INFO } from "../data/clinicData";
 import { useDynamicData } from "../hooks/useDynamicData";
@@ -50,7 +51,23 @@ import {
   formatPatientId,
   getOrRegisterPatientId,
   handleDesktopSmsClick,
+  isExistingPatientId,
+  isSamePatientName,
+  NOTIFICATION_PHONES,
+  buildBookingAlertWhatsAppText,
+  buildBookingAlertSmsText,
 } from "../services/appointmentService";
+import { ReferenceByField } from "./ReferenceByField";
+import {
+  filterApprovedForExcel,
+  getLinkedExcelFileName,
+  isApprovedAppointmentStatus,
+  isFileSystemAccessSupported,
+  linkExcelFileForAutoSave,
+  parseClinicExcelBuffer,
+  savePatientsWorkbook,
+  unlinkExcelFile,
+} from "../utils/patientExcel";
 
 interface AdminPortalProps {
   isOpen: boolean;
@@ -69,6 +86,7 @@ interface AppointmentRecord {
   parentName?: string;
   phone: string;
   email?: string;
+  reference?: string;
   doctor: string;
   department: string;
   date: string;
@@ -85,23 +103,23 @@ interface PatientRecord {
   age: string;
   gender: string;
   parent?: string;
+  father?: string;
+  mother?: string;
   address: string;
   phone: string;
   email?: string;
+  reference?: string;
   service: string;
+  consultantDoctor?: string;
+  visitCount?: number;
   lastVisit: string;
+  nextAppointment?: string;
+  paymentStatus?: string;
   notes?: string;
 }
 
 const DEMO_APPOINTMENT_IDS = ["VK-2026-9041", "VK-2026-9042", "VK-2026-9043", "VK-2026-9044"];
 const DEMO_PATIENT_NAMES = [
-  "Shobith",
-  "Dhanyatha",
-  "Praveen Kumar",
-  "Sanmitha",
-  "Sanna Rangamma",
-  "Arhan Khan",
-  "Rajashekar",
   "Sunil Kumar",
   "Kavitha Gowda",
   "Master Tejas",
@@ -234,6 +252,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [statusFilter, setStatusFilter] = useState<string>("All");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
   const [approvedAppointmentForConfirmation, setApprovedAppointmentForConfirmation] = useState<AppointmentRecord | null>(null);
+  const [linkedExcelFileName, setLinkedExcelFileName] = useState<string | null>(null);
+  const [autoSaveExcelOnApprove, setAutoSaveExcelOnApprove] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("vkare_auto_excel_on_approve");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+  const [excelSaveNotice, setExcelSaveNotice] = useState<{
+    mode: "saved_to_file" | "downloaded" | "error";
+    fileName: string;
+  } | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newApt, setNewApt] = useState({
     patientName: "",
@@ -241,6 +272,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     gender: "Male",
     parentName: "",
     phone: "",
+    reference: "",
     doctor: DOCTORS[0].name,
     department: DOCTORS[0].department,
     date: new Date().toISOString().split("T")[0],
@@ -248,6 +280,98 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     consultationType: "In-Person (Clinic Visit)",
     message: "Walk-in patient registration",
   });
+
+  // Live Booking Alerts (8317399068 / 9980999068)
+  const [liveBookingAlert, setLiveBookingAlert] = useState<AppointmentRecord | null>(null);
+  const [unreadAlertCount, setUnreadAlertCount] = useState(0);
+  const [configuredNotifyChannels, setConfiguredNotifyChannels] = useState<string[]>([
+    "admin_portal_realtime",
+    "whatsapp_sms_links",
+  ]);
+  const [browserNotifyPerm, setBrowserNotifyPerm] = useState<string>(() =>
+    typeof window !== "undefined" && "Notification" in window ? Notification.permission : "unsupported"
+  );
+  const seenBookingIdsRef = useRef<Set<string>>(new Set());
+  const initialSyncDoneRef = useRef<boolean>(false);
+
+  const alertPhonesList =
+    CLINIC_INFO.appointmentAlertPhones && CLINIC_INFO.appointmentAlertPhones.length > 0
+      ? [...CLINIC_INFO.appointmentAlertPhones]
+      : [...NOTIFICATION_PHONES];
+
+  const playBookingAlertChime = () => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      [880, 1174.66].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + i * 0.14);
+        gain.gain.setValueAtTime(0.08, now + i * 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.14 + 0.25);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + i * 0.14);
+        osc.stop(now + i * 0.14 + 0.26);
+      });
+    } catch {
+      // Ignore browser autoplay restrictions
+    }
+  };
+
+  const triggerNewBookingAlert = (apt: AppointmentRecord) => {
+    setLiveBookingAlert(apt);
+    playBookingAlertChime();
+    if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
+      try {
+        new Notification(`New V-KARE Booking: ${apt.patientName}`, {
+          body: `${apt.doctor} • ${apt.date} (${apt.timeSlot}) • Phone: ${apt.phone}${
+            apt.reference ? ` • Ref: ${apt.reference}` : ""
+          }\nAlert Lines: ${alertPhonesList.join(" / ")}`,
+          icon: "/brand/vkare_logo.png",
+          tag: apt.id,
+        });
+      } catch {
+        // Ignore notification errors in restricted contexts
+      }
+    }
+  };
+
+  const handleEnableBrowserAlerts = async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      showToast("Browser notifications are not supported on this device.");
+      return;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      setBrowserNotifyPerm(perm);
+      if (perm === "granted") {
+        showToast(`Desktop alerts enabled for ${alertPhonesList.join(" / ")} bookings!`);
+      } else {
+        showToast("Desktop notification permission was not granted.");
+      }
+    } catch {
+      showToast("Could not enable browser notifications.");
+    }
+  };
+
+  const handleAcknowledgeAlerts = async () => {
+    setLiveBookingAlert(null);
+    setUnreadAlertCount(0);
+    try {
+      await apiJson("/api/notifications", {
+        method: "PATCH",
+        body: JSON.stringify({ all: true }),
+      });
+    } catch {
+      // ignore offline
+    }
+  };
 
   // Dynamic data hook
   const {
@@ -375,7 +499,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         if (!apptId || !apptId.match(/^VK-\d{4}-[A-Z]{3}-\d{4}$/i)) {
           apptId = formatApptRef(dateVal, serialNum);
         }
-        const pId = a.patientId && a.patientId.startsWith("VK-P")
+        const pId = isExistingPatientId(a.patientId)
           ? a.patientId
           : formatPatientId(serialNum);
         return {
@@ -398,7 +522,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
-  // Refresh patients directory (derived dynamically from live appointments + registered patients, pure data)
+  // Refresh patients directory (derived dynamically from approved appointments + registered patients)
   const refreshPatients = (aptsList?: AppointmentRecord[]): PatientRecord[] => {
     const apts = aptsList !== undefined ? aptsList : appointments;
     let registered: PatientRecord[] = [];
@@ -408,9 +532,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         const parsed = JSON.parse(regRaw);
         if (Array.isArray(parsed)) {
           registered = parsed.filter(
-            (p: PatientRecord) =>
-              !["VK001", "VK002", "VK003", "VK004", "VK005", "VK006", "VK007"].includes(p.regId) &&
-              !DEMO_PATIENT_NAMES.includes(p.name)
+            (p: PatientRecord) => !DEMO_PATIENT_NAMES.includes(p.name)
           );
           if (parsed.length !== registered.length) {
             localStorage.setItem("vkare_registered_patients", JSON.stringify(registered));
@@ -421,25 +543,51 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
     const patientMap = new Map<string, PatientRecord>();
 
-    // Add registered patients first
+    // Add pre-registered patients first
     registered.forEach((p) => {
-      const key = (p.phone || p.name).trim().toLowerCase();
+      const nameNorm = (p.name || "").trim().toLowerCase();
+      const key = isExistingPatientId(p.regId)
+        ? `${p.regId.trim().toUpperCase()}|${nameNorm}`
+        : `${(p.phone || "").trim()}|${nameNorm}`;
       if (key && !DEMO_PATIENT_NAMES.includes(p.name)) {
         patientMap.set(key, p);
       }
     });
 
-    // Merge or add patients from live appointment records
+    // Only register/update patients from admin-approved or completed appointments
     apts.forEach((apt) => {
+      if (!isApprovedAppointmentStatus(apt.status)) return;
       if (!apt.patientName || DEMO_PATIENT_NAMES.includes(apt.patientName)) return;
-      const key = (apt.phone || apt.patientName).trim().toLowerCase();
-      const existing = patientMap.get(key);
+      const pidUpper = isExistingPatientId(apt.patientId)
+        ? apt.patientId!.trim().toUpperCase()
+        : "";
+      const aptPhoneDigits = (apt.phone || "").replace(/[^0-9]/g, "");
+      const nameNorm = apt.patientName.trim().toLowerCase();
+      const pidKey = pidUpper ? `${pidUpper}|${nameNorm}` : "";
+      const fallbackKey = `${aptPhoneDigits || apt.phone || ""}|${nameNorm}`;
+
+      let existing = (pidKey ? patientMap.get(pidKey) : undefined) || patientMap.get(fallbackKey);
+      if (!existing) {
+        existing = Array.from(patientMap.values()).find((p) => {
+          if (pidUpper && p.regId?.toUpperCase() === pidUpper && isSamePatientName(p.name, apt.patientName)) {
+            return true;
+          }
+          const pPhone = (p.phone || "").replace(/[^0-9]/g, "");
+          if (aptPhoneDigits && pPhone && pPhone === aptPhoneDigits && isSamePatientName(p.name, apt.patientName)) {
+            return true;
+          }
+          return !aptPhoneDigits && !pPhone && isSamePatientName(p.name, apt.patientName);
+        });
+      }
       if (existing) {
         if (!existing.lastVisit || apt.date > existing.lastVisit) {
           existing.lastVisit = apt.date;
         }
         if (apt.department && (!existing.service || existing.service === "Mind & Brain Consultation")) {
           existing.service = apt.department;
+        }
+        if (apt.doctor) {
+          existing.consultantDoctor = apt.doctor;
         }
         if (apt.email && !existing.email) {
           existing.email = apt.email;
@@ -458,29 +606,40 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         }
       } else {
         const regNum = patientMap.size + 1;
-        const pId = formatPatientId(regNum);
-        patientMap.set(key, {
+        const pidOwnedByOther =
+          pidUpper &&
+          Array.from(patientMap.values()).some(
+            (p) => p.regId?.toUpperCase() === pidUpper && !isSamePatientName(p.name, apt.patientName)
+          );
+        const pId =
+          pidUpper && !pidOwnedByOther
+            ? pidUpper
+            : formatPatientId(regNum);
+        patientMap.set(pidOwnedByOther ? fallbackKey : (pidKey || fallbackKey), {
           regId: pId,
           name: apt.patientName,
           age: apt.age || "—",
           gender: apt.gender || "—",
           parent: apt.parentName || "—",
-          address: "Tumkur",
+          address: (apt as any).address || "Tumkur",
           phone: apt.phone || "—",
           email: apt.email || "",
           service: apt.department || "Mind & Brain Consultation",
+          consultantDoctor: apt.doctor || "",
           lastVisit: apt.date || new Date().toISOString().split("T")[0],
           notes: apt.message || "",
         });
       }
     });
 
-    const cleanList = Array.from(patientMap.values()).map((p, idx) => ({
+    const mergedList = Array.from(patientMap.values()).map((p, idx) => ({
       ...p,
-      regId: p.regId && p.regId.startsWith("VK-P") ? p.regId : formatPatientId(idx + 1),
+      regId: isExistingPatientId(p.regId) ? p.regId : formatPatientId(idx + 1),
     }));
-    setPatients(cleanList);
-    return cleanList;
+    const { patients: approvedOnlyList } = filterApprovedForExcel(mergedList, apts);
+    localStorage.setItem("vkare_registered_patients", JSON.stringify(approvedOnlyList));
+    setPatients(approvedOnlyList);
+    return approvedOnlyList;
   };
 
   const refreshPayments = (): PaymentRequest[] => {
@@ -491,20 +650,55 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const syncServerData = async () => {
     try {
-      const [aptRes] = await Promise.all([
+      const [aptRes, notifRes] = await Promise.all([
         apiJson<{ ok: boolean; appointments?: AppointmentRecord[]; patients?: PatientRecord[] }>("/api/appointments"),
+        apiJson<{
+          ok: boolean;
+          unreadCount?: number;
+          configuredChannels?: string[];
+        }>("/api/notifications").catch(() => null),
         paymentService.syncAllFromServer(),
         refreshContent(),
       ]);
 
+      if (notifRes?.ok) {
+        setUnreadAlertCount(Number(notifRes.unreadCount || 0));
+        if (Array.isArray(notifRes.configuredChannels)) {
+          setConfiguredNotifyChannels(notifRes.configuredChannels);
+        }
+      }
+
       if (aptRes?.ok && Array.isArray(aptRes.appointments)) {
-        localStorage.setItem("vkare_appointments", JSON.stringify(aptRes.appointments));
-        setAppointments(aptRes.appointments);
-        if (Array.isArray(aptRes.patients) && aptRes.patients.length > 0) {
-          localStorage.setItem("vkare_registered_patients", JSON.stringify(aptRes.patients));
-          setPatients(aptRes.patients);
+        const incoming = aptRes.appointments;
+        if (!initialSyncDoneRef.current) {
+          incoming.forEach((a) => {
+            if (a.id) seenBookingIdsRef.current.add(a.id);
+          });
+          initialSyncDoneRef.current = true;
         } else {
-          refreshPatients(aptRes.appointments);
+          const newlyAddedPending = incoming.filter(
+            (a) => a.id && !seenBookingIdsRef.current.has(a.id) && a.status === "Pending"
+          );
+          incoming.forEach((a) => {
+            if (a.id) seenBookingIdsRef.current.add(a.id);
+          });
+          if (newlyAddedPending.length > 0) {
+            setUnreadAlertCount((c) => c + newlyAddedPending.length);
+            triggerNewBookingAlert(newlyAddedPending[0]);
+          }
+        }
+
+        localStorage.setItem("vkare_appointments", JSON.stringify(incoming));
+        setAppointments(incoming);
+        if (Array.isArray(aptRes.patients) && aptRes.patients.length > 0) {
+          const { patients: approvedOnlyPatients } = filterApprovedForExcel(
+            aptRes.patients,
+            incoming
+          );
+          localStorage.setItem("vkare_registered_patients", JSON.stringify(approvedOnlyPatients));
+          setPatients(approvedOnlyPatients);
+        } else {
+          refreshPatients(incoming);
         }
       } else {
         const localApts = refreshAppointments();
@@ -536,16 +730,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         void syncServerData();
       }
     }
-    const handleSync = () => {
+    const handleSync = (evt?: Event) => {
       const apts = refreshAppointments();
       refreshPayments();
       refreshPatients(apts);
+      if (evt instanceof CustomEvent && evt.type === "vkare_appointment_booked" && evt.detail) {
+        const booked = evt.detail as AppointmentRecord;
+        if (booked.id && !seenBookingIdsRef.current.has(booked.id)) {
+          seenBookingIdsRef.current.add(booked.id);
+          setUnreadAlertCount((c) => c + 1);
+          triggerNewBookingAlert(booked);
+        }
+      }
     };
+    const autoSyncTimer =
+      isOpen && isAuthenticated
+        ? setInterval(() => {
+            void syncServerData();
+          }, 10000)
+        : null;
     window.addEventListener("vkare_payments_updated", handleSync);
     window.addEventListener("vkare_appointment_booked", handleSync);
     window.addEventListener("vkare_appointments_updated", handleSync);
     window.addEventListener("storage", handleSync);
     return () => {
+      if (autoSyncTimer) clearInterval(autoSyncTimer);
       window.removeEventListener("vkare_payments_updated", handleSync);
       window.removeEventListener("vkare_appointment_booked", handleSync);
       window.removeEventListener("vkare_appointments_updated", handleSync);
@@ -635,6 +844,48 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       window.removeEventListener("storage", handleStorageChange);
     };
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (previewScreenshot) setPreviewScreenshot(null);
+      else if (showReportModal) setShowReportModal(false);
+      else if (approvedAppointmentForConfirmation) setApprovedAppointmentForConfirmation(null);
+      else if (selectedPatientForDetails) setSelectedPatientForDetails(null);
+      else if (showAddModal) setShowAddModal(false);
+      else if (showDoctorModal) setShowDoctorModal(false);
+      else if (showServiceModal) setShowServiceModal(false);
+      else if (showProgramModal) setShowProgramModal(false);
+      else if (showVideoModal) setShowVideoModal(false);
+      else if (showBlogModal) setShowBlogModal(false);
+      else onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    isOpen,
+    previewScreenshot,
+    showReportModal,
+    approvedAppointmentForConfirmation,
+    selectedPatientForDetails,
+    showAddModal,
+    showDoctorModal,
+    showServiceModal,
+    showProgramModal,
+    showVideoModal,
+    showBlogModal,
+    onClose,
+  ]);
 
   if (!isOpen) return null;
 
@@ -745,27 +996,165 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setIsAuthenticated(false);
   };
 
+  useEffect(() => {
+    void getLinkedExcelFileName().then((name) => {
+      if (name) setLinkedExcelFileName(name);
+    });
+  }, [isOpen]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("vkare_auto_excel_on_approve", String(autoSaveExcelOnApprove));
+    } catch {
+      // ignore
+    }
+  }, [autoSaveExcelOnApprove]);
+
   const updateStatus = async (id: string, status: "Pending" | "Confirmed" | "Completed" | "Cancelled") => {
     const updated = appointments.map((a) => (a.id === id || a.refId === id ? { ...a, status } : a));
     setAppointments(updated);
     localStorage.setItem("vkare_appointments", JSON.stringify(updated));
-    refreshPatients(updated);
+    const nextPatients = refreshPatients(updated);
     window.dispatchEvent(new CustomEvent("vkare_appointments_updated"));
     try {
-      await apiJson("/api/appointments", {
+      const res = await apiJson<{
+        ok?: boolean;
+        appointment?: AppointmentRecord;
+        patient?: PatientRecord;
+      }>("/api/appointments", {
         method: "PATCH",
         body: JSON.stringify({ id, updates: { status } }),
       });
-      setRefreshToast(`Appointment ${id} status updated to: ${status}`);
+      let finalApts = updated;
+      let finalPats = nextPatients;
+      if (res?.appointment) {
+        finalApts = updated.map((a) =>
+          a.id === id || a.refId === id ? { ...a, ...res.appointment } : a
+        );
+        setAppointments(finalApts);
+        localStorage.setItem("vkare_appointments", JSON.stringify(finalApts));
+      }
+      if (res?.patient) {
+        finalPats = [
+          res.patient,
+          ...nextPatients.filter((p) => p.regId !== res.patient!.regId),
+        ];
+        localStorage.setItem("vkare_registered_patients", JSON.stringify(finalPats));
+        setPatients(finalPats);
+      }
+      if (status === "Completed" && autoSaveExcelOnApprove) {
+        await saveApprovedToExcel(finalPats, finalApts, { preferLinkedHandle: true, silentIfDisabled: true });
+      } else if (!isApprovedAppointmentStatus(status)) {
+        setRefreshToast(`Appointment ${id} status updated to: ${status}`);
+        setTimeout(() => setRefreshToast(""), 3500);
+      }
     } catch {
-      setRefreshToast(`Updated locally; server sync pending for ${id}.`);
+      if (!isApprovedAppointmentStatus(status)) {
+        setRefreshToast(`Updated locally; server sync pending for ${id}.`);
+        setTimeout(() => setRefreshToast(""), 3500);
+      }
     }
-    setTimeout(() => setRefreshToast(""), 3500);
   };
 
-  const handleApproveAppointment = (apt: AppointmentRecord) => {
-    void updateStatus(apt.id, "Confirmed");
+  const saveApprovedToExcel = async (
+    nextPatients: PatientRecord[],
+    nextAppointments: AppointmentRecord[],
+    options?: { useFilePicker?: boolean; preferLinkedHandle?: boolean; silentIfDisabled?: boolean }
+  ) => {
+    const targetName = linkedExcelFileName || "website patient data.xlsx";
+    try {
+      let desktopSynced = false;
+      let desktopLocked = false;
+      if (!options?.useFilePicker) {
+        try {
+          const syncRes = await apiJson<{
+            ok?: boolean;
+            syncedToDesktop?: boolean;
+            locked?: boolean;
+          }>("/api/sync-excel", { method: "POST" });
+          if (syncRes?.ok && syncRes?.syncedToDesktop) {
+            desktopSynced = true;
+            desktopLocked = Boolean(syncRes.locked);
+          }
+        } catch {
+          // Remote/Vercel deployment without local /api/sync-excel — fall back to browser handle/download
+        }
+      }
+
+      const result = await savePatientsWorkbook(nextPatients, nextAppointments, {
+        filename: "website patient data.xlsx",
+        useFilePicker: options?.useFilePicker,
+        preferLinkedHandle: options?.preferLinkedHandle ?? true,
+        linkedHandleOnly: desktopSynced,
+      });
+      const latestLinkedName = await getLinkedExcelFileName();
+      if (latestLinkedName) setLinkedExcelFileName(latestLinkedName);
+      const savedName = latestLinkedName || targetName;
+
+      if (result === "saved_to_file") {
+        setExcelSaveNotice({ mode: "saved_to_file", fileName: savedName });
+        showToast(`Approved! Patient details saved to Excel (${savedName}).`);
+      } else if (desktopSynced) {
+        const displayFile = desktopLocked ? "website patient data (latest).xlsx" : "website patient data.xlsx";
+        setExcelSaveNotice({ mode: "saved_to_file", fileName: displayFile });
+        showToast(
+          desktopLocked
+            ? `Approved! Saved to "${displayFile}" (close Excel to update main file).`
+            : `Approved! Auto-saved to "${displayFile}".`
+        );
+      } else if (result === "downloaded") {
+        setExcelSaveNotice({ mode: "downloaded", fileName: "website patient data.xlsx" });
+        showToast(`Approved! Patient details saved to "website patient data.xlsx".`);
+      }
+    } catch {
+      if (!options?.silentIfDisabled) {
+        setExcelSaveNotice({ mode: "error", fileName: targetName });
+        showToast("Appointment approved, but automatic Excel save could not complete.");
+      }
+    }
+  };
+
+  const handleApproveAppointment = async (apt: AppointmentRecord) => {
+    const updatedApts = appointments.map((a) =>
+      a.id === apt.id || a.refId === apt.id
+        ? { ...a, status: "Confirmed" as const, patientId: apt.patientId || a.patientId }
+        : a
+    );
+    const nextPatients = refreshPatients(updatedApts);
+    setExcelSaveNotice(null);
     setApprovedAppointmentForConfirmation({ ...apt, status: "Confirmed" });
+
+    // Wait for DB update first so /api/sync-excel exports the newly approved status
+    await updateStatus(apt.id, "Confirmed");
+    if (autoSaveExcelOnApprove) {
+      await saveApprovedToExcel(nextPatients, updatedApts, { preferLinkedHandle: true });
+    } else {
+      showToast(`Appointment ${apt.id} approved & confirmed.`);
+    }
+  };
+
+  const handleLinkExcelFile = async () => {
+    try {
+      const res = await linkExcelFileForAutoSave(patients, appointments, "website patient data.xlsx");
+      if (res.status === "linked" && res.fileName) {
+        setLinkedExcelFileName(res.fileName);
+        setAutoSaveExcelOnApprove(true);
+        const { patients: apPat, appointments: apApt } = filterApprovedForExcel(patients, appointments);
+        showToast(
+          `Linked "${res.fileName}" (${apPat.length} approved patients, ${apApt.length} visits). Future approvals auto-save directly!`
+        );
+      } else if (res.status === "unsupported") {
+        await exportPatientsExcel(false);
+      }
+    } catch (err: any) {
+      showToast(err?.message || "Could not link Excel file.");
+    }
+  };
+
+  const handleUnlinkExcelFile = async () => {
+    await unlinkExcelFile();
+    setLinkedExcelFileName(null);
+    showToast("Unlinked local Excel file. Approvals will download website patient data.xlsx instead.");
   };
 
   const handleCreateAppointment = async (e: React.FormEvent) => {
@@ -799,6 +1188,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         age: newApt.age,
         gender: newApt.gender,
         parentName: newApt.parentName,
+        reference: newApt.reference,
+        register: false,
       });
       record = {
         id: refId,
@@ -824,6 +1215,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       gender: "Male",
       parentName: "",
       phone: "",
+      reference: "",
       doctor: doctors[0]?.name || DOCTORS[0].name,
       department: doctors[0]?.department || DOCTORS[0].department,
       date: new Date().toISOString().split("T")[0],
@@ -834,11 +1226,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   };
 
   const exportToCSV = () => {
-    const headers = ["ID", "Patient Name", "Phone", "Doctor", "Date", "Time Slot", "Mode", "Status"];
+    const headers = ["ID", "Patient Name", "Phone", "Reference By", "Doctor", "Date", "Time Slot", "Mode", "Status"];
     const rows = appointments.map((a) => [
       a.id,
       `"${a.patientName}"`,
       a.phone,
+      `"${a.reference || ""}"`,
       `"${a.doctor}"`,
       a.date,
       `"${a.timeSlot}"`,
@@ -859,6 +1252,76 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     link.click();
     document.body.removeChild(link);
     showToast("Appointments exported to CSV successfully.");
+  };
+
+  const [isImportingExcel, setIsImportingExcel] = useState(false);
+
+  const exportPatientsExcel = async (useFilePicker = false) => {
+    const { patients: approvedPatients, appointments: approvedAppointments } = filterApprovedForExcel(
+      patients,
+      appointments
+    );
+    const result = await savePatientsWorkbook(patients, appointments, {
+      filename: "website patient data.xlsx",
+      useFilePicker,
+      preferLinkedHandle: !useFilePicker,
+    });
+    const latestLinkedName = await getLinkedExcelFileName();
+    if (latestLinkedName) setLinkedExcelFileName(latestLinkedName);
+    if (result === "saved_to_file") {
+      showToast(
+        `Saved ${approvedPatients.length} approved patients (${approvedAppointments.length} visits) to ${latestLinkedName || "selected Excel file"}.`
+      );
+    } else if (result === "downloaded") {
+      showToast(
+        `Exported ${approvedPatients.length} approved patients (${approvedAppointments.length} visits) to "website patient data.xlsx".`
+      );
+    }
+  };
+
+  const handleImportPatientsExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setIsImportingExcel(true);
+    try {
+      const buffer = await file.arrayBuffer();
+      const parsed = await parseClinicExcelBuffer(buffer);
+      if (parsed.patients.length === 0) {
+        showToast("No patient rows found in the selected Excel file.");
+        return;
+      }
+
+      const res = await apiJson<{
+        ok: boolean;
+        patients?: PatientRecord[];
+        appointments?: AppointmentRecord[];
+      }>("/api/patients", {
+        method: "POST",
+        body: JSON.stringify({
+          patients: parsed.patients,
+          appointments: parsed.appointments,
+        }),
+      });
+
+      const nextPatients = Array.isArray(res?.patients) ? res.patients : parsed.patients;
+      const nextAppointments = Array.isArray(res?.appointments)
+        ? res.appointments
+        : (parsed.appointments as AppointmentRecord[]);
+
+      localStorage.setItem("vkare_registered_patients", JSON.stringify(nextPatients));
+      localStorage.setItem("vkare_appointments", JSON.stringify(nextAppointments));
+      setPatients(nextPatients);
+      setAppointments(nextAppointments);
+      showToast(
+        `Imported ${parsed.patients.length} patients & ${parsed.appointments.length} visits to live database!`
+      );
+    } catch (err: any) {
+      showToast(err?.message || "Failed to import Excel file.");
+    } finally {
+      setIsImportingExcel(false);
+    }
   };
 
   // ─── Payment Management Handlers ─────────────────────────────────────────────
@@ -951,10 +1414,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     .filter((a) => {
       const term = searchTerm.toLowerCase();
       const matchesSearch =
-        a.patientName.toLowerCase().includes(term) ||
-        a.phone.includes(searchTerm) ||
-        a.doctor.toLowerCase().includes(term) ||
+        (a.patientName || "").toLowerCase().includes(term) ||
+        (a.phone || "").includes(searchTerm) ||
+        (a.doctor || "").toLowerCase().includes(term) ||
         (a.patientId && a.patientId.toLowerCase().includes(term)) ||
+        (a.reference && a.reference.toLowerCase().includes(term)) ||
         (a.id && a.id.toLowerCase().includes(term));
       const matchesStatus = statusFilter === "All" || a.status === statusFilter;
       return matchesSearch && matchesStatus;
@@ -975,11 +1439,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     if (!patientSearchTerm.trim()) return true;
     const term = patientSearchTerm.toLowerCase();
     return (
-      p.name.toLowerCase().includes(term) ||
-      p.phone.includes(term) ||
-      p.regId.toLowerCase().includes(term) ||
-      p.service.toLowerCase().includes(term) ||
-      p.address.toLowerCase().includes(term)
+      (p.name || "").toLowerCase().includes(term) ||
+      (p.phone || "").includes(patientSearchTerm) ||
+      (p.regId || "").toLowerCase().includes(term) ||
+      (p.service || "").toLowerCase().includes(term) ||
+      (p.address || "").toLowerCase().includes(term)
     );
   });
 
@@ -1596,6 +2060,41 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </button>
 
             <div className="flex items-center gap-1.5 sm:gap-2.5 flex-shrink-0">
+              {browserNotifyPerm === "default" && (
+                <button
+                  type="button"
+                  onClick={() => void handleEnableBrowserAlerts()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-300/40 text-amber-200 text-xs font-semibold transition-colors cursor-pointer"
+                  title="Enable live browser notifications when new bookings arrive"
+                >
+                  <Bell className="w-3.5 h-3.5 animate-pulse" />
+                  <span className="hidden lg:inline">Enable Live Alerts</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("appointments");
+                  setStatusFilter("Pending");
+                  void handleAcknowledgeAlerts();
+                }}
+                className={`relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  unreadAlertCount > 0 || appointments.filter((a) => a.status === "Pending").length > 0
+                    ? "bg-amber-500 text-white hover:bg-amber-600 shadow-xs"
+                    : "bg-white/10 text-white/85 hover:bg-white/20"
+                }`}
+                title={`Booking Alerts for ${alertPhonesList.join(" / ")}`}
+              >
+                <Bell className={`w-3.5 h-3.5 ${unreadAlertCount > 0 ? "animate-bounce" : ""}`} />
+                <span className="hidden sm:inline">Alerts</span>
+                {(unreadAlertCount > 0 || appointments.filter((a) => a.status === "Pending").length > 0) && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-white text-amber-700 font-bold text-[10px]">
+                    {Math.max(unreadAlertCount, appointments.filter((a) => a.status === "Pending").length)}
+                  </span>
+                )}
+              </button>
+
               <button
                 type="button"
                 onClick={onClose}
@@ -1824,6 +2323,29 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </button>
 
                   <button
+                    onClick={() => void exportPatientsExcel(false)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#123B66] bg-[#EAF5FC] border border-[#2878B9]/30 hover:bg-[#D9EAF5] px-3 py-1.5 rounded-xl transition-colors cursor-pointer"
+                    title="Save/download approved patients and visits as website patient data.xlsx"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-[#2878B9]" />
+                    <span>Export Excel (.xlsx)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setAutoSaveExcelOnApprove((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border transition-colors cursor-pointer ${
+                      autoSaveExcelOnApprove
+                        ? "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                        : "bg-[#F7F7F1] text-[#102E28]/60 border-[#E4EDE5] hover:bg-[#E4EDE5]/60"
+                    }`}
+                    title="Automatically save approved patient details to Excel whenever Admin clicks Approve"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    <span>Auto-Excel on Approve: {autoSaveExcelOnApprove ? "ON" : "OFF"}</span>
+                  </button>
+
+                  <button
                     onClick={() => setShowAddModal(true)}
                     className="inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-[#315C49] hover:bg-[#204033] px-3.5 py-1.5 rounded-xl transition-colors cursor-pointer shadow-xs"
                   >
@@ -1908,6 +2430,79 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
           {/* Main Content Area */}
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
+            {liveBookingAlert && (
+              <div className="mb-4 p-4 bg-amber-50 border-2 border-amber-300 rounded-2xl shadow-sm animate-fadeIn">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-amber-600 text-white flex items-center justify-center flex-shrink-0 mt-0.5">
+                      <Bell className="w-5 h-5 animate-bounce" />
+                    </div>
+                    <div className="text-xs space-y-0.5">
+                      <div className="font-bold text-amber-950 text-sm">
+                        New Appointment Booking Alert: {liveBookingAlert.patientName} ({liveBookingAlert.phone})
+                      </div>
+                      <div className="text-amber-900">
+                        {liveBookingAlert.doctor} • {liveBookingAlert.date} ({liveBookingAlert.timeSlot})
+                        {liveBookingAlert.reference ? ` • Reference By: ${liveBookingAlert.reference}` : ""}
+                      </div>
+                      <div className="text-[11px] text-amber-800">
+                        Alert Target Numbers: <span className="font-mono font-bold">{alertPhonesList.join(" / ")}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {alertPhonesList.map((num, idx) => (
+                      <a
+                        key={num}
+                        href={`https://api.whatsapp.com/send?phone=91${num}&text=${encodeURIComponent(
+                          buildBookingAlertWhatsAppText({
+                            refId: liveBookingAlert.id,
+                            patientId: liveBookingAlert.patientId,
+                            patientName: liveBookingAlert.patientName,
+                            age: liveBookingAlert.age,
+                            gender: liveBookingAlert.gender,
+                            parentName: liveBookingAlert.parentName,
+                            phone: liveBookingAlert.phone,
+                            email: liveBookingAlert.email,
+                            reference: liveBookingAlert.reference,
+                            doctor: liveBookingAlert.doctor,
+                            department: liveBookingAlert.department,
+                            date: liveBookingAlert.date,
+                            timeSlot: liveBookingAlert.timeSlot,
+                            consultationType: liveBookingAlert.consultationType,
+                            message: liveBookingAlert.message,
+                          })
+                        )}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#1ebd5a] text-white text-xs font-bold shadow-xs transition-colors"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>WhatsApp Desk {idx + 1} ({num})</span>
+                      </a>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPatientForDetails({ appointment: liveBookingAlert });
+                        void handleAcknowledgeAlerts();
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-[#123B66] hover:bg-[#0c2847] text-white text-xs font-bold cursor-pointer"
+                    >
+                      View & Approve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleAcknowledgeAlerts()}
+                      className="px-2.5 py-1.5 rounded-xl border border-amber-300 text-amber-900 hover:bg-amber-100 text-xs font-semibold cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {refreshToast && (
               <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-semibold text-emerald-800 flex items-center justify-between shadow-2xs animate-fadeIn">
                 <div className="flex items-center gap-2">
@@ -2054,6 +2649,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   title="Click to view full patient details"
                                 >
                                   <span className="group-hover:text-[#2878B9]">{apt.patientName}</span>
+                                  {apt.reference && (
+                                    <span className="text-[10px] text-[#087F8C] font-semibold">
+                                      Ref By: {apt.reference}
+                                    </span>
+                                  )}
                                   {apt.message && (
                                     <span className="text-[10px] text-[#102E28]/50 truncate max-w-[170px] font-normal" title={apt.message}>
                                       Note: {apt.message}
@@ -2205,19 +2805,74 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       Registered Clinic Patients
                     </h3>
                     <p className="text-xs text-[#102E28]/60">
-                      Live directory synchronized with real clinic consultations and bookings
+                      Approved &amp; confirmed patient records synced to Excel sheets
                     </p>
                   </div>
 
-                  <div className="relative w-full sm:w-64">
-                    <Search className="w-3.5 h-3.5 text-[#102E28]/40 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      placeholder="Search patient, phone, reg ID..."
-                      value={patientSearchTerm}
-                      onChange={(e) => setPatientSearchTerm(e.target.value)}
-                      className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F7F7F1] border border-[#E4EDE5] rounded-xl text-[#102E28] placeholder-[#102E28]/40 focus:outline-hidden focus:border-[#315C49]"
-                    />
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+                    {linkedExcelFileName ? (
+                      <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl">
+                        <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Auto-Sync File: {linkedExcelFileName}</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleUnlinkExcelFile()}
+                          className="ml-1 text-emerald-700 hover:text-red-600 cursor-pointer"
+                          title="Unlink local Excel file"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      isFileSystemAccessSupported() && (
+                        <button
+                          type="button"
+                          onClick={() => void handleLinkExcelFile()}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#123B66] bg-[#EAF5FC] border border-[#2878B9]/30 hover:bg-[#D9EAF5] px-3 py-1.5 rounded-xl transition-colors cursor-pointer"
+                          title="Link your local Excel file (website patient data.xlsx) so every admin approval auto-saves directly into it"
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-[#2878B9]" />
+                          <span>Link Excel File</span>
+                        </button>
+                      )
+                    )}
+
+                    <label
+                      className={`inline-flex items-center gap-1.5 text-xs font-semibold text-[#102E28] bg-[#F7F7F1] border border-[#E4EDE5] hover:bg-[#E4EDE5]/70 px-3 py-1.5 rounded-xl transition-colors cursor-pointer ${
+                        isImportingExcel ? "opacity-60 pointer-events-none" : ""
+                      }`}
+                      title="Import patients from Excel (.xlsx / .xls / .csv) into the live database"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[#315C49]" />
+                      <span>{isImportingExcel ? "Importing..." : "Import Excel"}</span>
+                      <input
+                        type="file"
+                        accept=".xlsx,.xls,.csv"
+                        onChange={handleImportPatientsExcel}
+                        className="hidden"
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() => void exportPatientsExcel(true)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-[#315C49] hover:bg-[#204033] px-3 py-1.5 rounded-xl transition-colors cursor-pointer shadow-xs"
+                      title="Save approved patient details to website patient data.xlsx (overwrite existing file or download)"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>Save to Excel (.xlsx)</span>
+                    </button>
+
+                    <div className="relative w-full sm:w-64">
+                      <Search className="w-3.5 h-3.5 text-[#102E28]/40 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        placeholder="Search patient, phone, reg ID..."
+                        value={patientSearchTerm}
+                        onChange={(e) => setPatientSearchTerm(e.target.value)}
+                        className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F7F7F1] border border-[#E4EDE5] rounded-xl text-[#102E28] placeholder-[#102E28]/40 focus:outline-hidden focus:border-[#315C49]"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -3062,15 +3717,28 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </p>
 
                 <div className="space-y-3 text-xs">
-                  <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
-                    <span className="text-emerald-800 font-semibold block mb-0.5">
-                      🔔 Patient Appointment Notification Target Line
-                    </span>
-                    <span className="font-mono font-bold text-[#315C49] text-sm">
-                      +91 {CLINIC_INFO.appointmentAlertPhone || "8317399068"}
-                    </span>
-                    <span className="text-[10px] text-emerald-700 block mt-0.5">
-                      Automatic destination for all incoming patient booking notifications via WhatsApp & SMS.
+                  <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-emerald-800 font-semibold block mb-0.5">
+                          🔔 Patient Appointment Notification Target Lines
+                        </span>
+                        <span className="font-mono font-bold text-[#315C49] text-sm">
+                          {alertPhonesList.map((p) => `+91 ${p}`).join("  /  ")}
+                        </span>
+                      </div>
+                      {browserNotifyPerm !== "granted" && browserNotifyPerm !== "unsupported" && (
+                        <button
+                          type="button"
+                          onClick={() => void handleEnableBrowserAlerts()}
+                          className="px-3 py-1.5 rounded-lg bg-[#315C49] hover:bg-[#204033] text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          Enable Browser Alerts
+                        </button>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-emerald-700 block">
+                      Active channels: {configuredNotifyChannels.join(", ")} • Automatic real-time portal alerts + WhatsApp & SMS links for both numbers.
                     </span>
                   </div>
 
@@ -3220,6 +3888,38 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </div>
                     </div>
 
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-emerald-900 font-semibold">
+                          <FileSpreadsheet className="w-4 h-4 text-emerald-700 shrink-0" />
+                          <span>
+                            {excelSaveNotice?.mode === "saved_to_file"
+                              ? `Saved directly to "${excelSaveNotice.fileName}"`
+                              : excelSaveNotice?.mode === "downloaded"
+                              ? `Saved to Excel ("${excelSaveNotice.fileName}")`
+                              : "Ready to save approved details to Excel"}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void exportPatientsExcel(false)}
+                          className="text-[11px] font-bold text-[#315C49] hover:underline cursor-pointer whitespace-nowrap"
+                        >
+                          Save Again
+                        </button>
+                      </div>
+                      {isFileSystemAccessSupported() && !linkedExcelFileName && (
+                        <button
+                          type="button"
+                          onClick={() => void handleLinkExcelFile()}
+                          className="w-full py-1.5 px-3 rounded-xl bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100/70 font-semibold text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5" />
+                          <span>Link Local Excel File (Auto-Overwrite on Future Approvals)</span>
+                        </button>
+                      )}
+                    </div>
+
                     <div className="space-y-2.5 pt-1">
                       <a
                         href={whatsappUrl}
@@ -3271,6 +3971,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             const dateVal = apt?.date || pat?.lastVisit || "Recent";
             const slotVal = apt?.timeSlot || "Clinic Working Hours";
             const modeVal = apt?.consultationType || "In-Person (Clinic Visit)";
+            const refByVal = apt?.reference || pat?.reference || "";
             const notesVal = apt?.message || pat?.notes || "No additional problem notes specified by patient during online booking.";
             const currentStatus = apt?.status || "Pending";
 
@@ -3284,30 +3985,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               `• *Date:* ${dateVal}\n` +
               `• *Time Slot:* ${slotVal}\n` +
               `• *Consultation Mode:* ${modeVal}\n` +
+              (refByVal ? `• *Reference By:* ${refByVal}\n` : "") +
               `• *Clinic Address:* 3rd Cross, Siddaganga Extension, Tumkur.\n\n` +
-              `Clinic Helpline: +91 8317399068 / 0816-3136697\n` +
+              `Clinic Helpline: +91 8317399068 / +91 9980999068 / 0816-3136697\n` +
               `Please arrive 10 mins prior to your slot. Thank you!`
             )}`;
 
-            const smsPatientConfirmBody = `V-KARE CLINIC: Dear ${patientNameVal}, your appointment with ${doctorVal} on ${dateVal} (${slotVal}) is CONFIRMED. Patient ID: ${patientIdVal}, Booking Ref: ${aptRefVal}. Clinic Helpline: 8317399068.`;
+            const smsPatientConfirmBody = `V-KARE CLINIC: Dear ${patientNameVal}, your appointment with ${doctorVal} on ${dateVal} (${slotVal}) is CONFIRMED. Patient ID: ${patientIdVal}, Booking Ref: ${aptRefVal}. Helpline: 8317399068 / 9980999068.`;
             const smsPatientConfirm = `sms:+91${phoneClean}?&body=${encodeURIComponent(smsPatientConfirmBody)}`;
 
-            const whatsappDoctorDesk = `https://api.whatsapp.com/send?phone=918317399068&text=${encodeURIComponent(
-              `🔔 *V-KARE DOCTOR / DESK ALERT*\n\n` +
-              `• *Patient ID:* ${patientIdVal}\n` +
-              `• *Booking Ref:* ${aptRefVal}\n` +
-              `• *Patient:* ${patientNameVal}\n` +
-              `• *Mobile:* ${phoneVal}\n` +
-              `• *Doctor:* ${doctorVal}\n` +
-              `• *Department:* ${deptVal}\n` +
-              `• *Date & Slot:* ${dateVal} (${slotVal})\n` +
-              `• *Mode:* ${modeVal}\n` +
-              (apt?.message ? `• *Notes:* ${apt.message}\n` : "") +
-              `• *Status:* ${currentStatus}`
-            )}`;
-
-            const smsDoctorDeskBody = `V-KARE DOCTOR ALERT: Appointment for ${doctorVal}. Patient: ${patientNameVal} (${phoneVal}), Patient ID: ${patientIdVal}, Ref: ${aptRefVal}, Date: ${dateVal} (${slotVal}), Mode: ${modeVal}. Notes: ${apt?.message || "None"}.`;
-            const smsDoctorDesk = `sms:+918317399068?&body=${encodeURIComponent(smsDoctorDeskBody)}`;
+            const deskAlertPayload = {
+              refId: aptRefVal,
+              patientId: patientIdVal,
+              patientName: patientNameVal,
+              age: apt?.age || pat?.age,
+              gender: apt?.gender || pat?.gender,
+              parentName: apt?.parentName || pat?.parent,
+              phone: phoneVal,
+              email: apt?.email || pat?.email,
+              reference: refByVal,
+              doctor: doctorVal,
+              department: deptVal,
+              date: dateVal,
+              timeSlot: slotVal,
+              consultationType: modeVal,
+              message: apt?.message || pat?.notes,
+            };
+            const whatsappDeskText = encodeURIComponent(buildBookingAlertWhatsAppText(deskAlertPayload));
+            const smsDoctorDeskBody = buildBookingAlertSmsText(deskAlertPayload);
 
             return (
               <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
@@ -3361,14 +4066,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           {currentStatus !== "Confirmed" && (
                             <button
                               onClick={() => {
-                                updateStatus(apt.id, "Confirmed");
                                 setSelectedPatientForDetails((prev) =>
                                   prev?.appointment ? { ...prev, appointment: { ...prev.appointment, status: "Confirmed" } } : prev
                                 );
-                                setApprovedAppointmentForConfirmation({
+                                void handleApproveAppointment({
                                   ...apt,
                                   patientId: patientIdVal,
-                                  status: "Confirmed",
                                 });
                               }}
                               className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-[11px] cursor-pointer shadow-xs transition-colors flex items-center gap-1"
@@ -3462,6 +4165,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <span className="font-medium text-[#102E28]/60">Not provided</span>
                           )}
                         </div>
+                        <div className="col-span-2">
+                          <span className="text-[10px] text-[#102E28]/60 block">Reference By</span>
+                          <span className="font-semibold text-[#102E28]">
+                            {refByVal || "Not specified"}
+                          </span>
+                        </div>
                       </div>
                     </div>
 
@@ -3547,30 +4256,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           <span>SMS Patient</span>
                         </a>
 
-                        <a
-                          href={whatsappDoctorDesk}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="py-2.5 px-3 rounded-xl bg-[#123B66] hover:bg-[#0c2847] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors"
-                          title="Alert Doctor & Front Desk via WhatsApp (8317399068)"
-                        >
-                          <Bell className="w-3.5 h-3.5" />
-                          <span>WhatsApp Desk</span>
-                        </a>
+                        {alertPhonesList.map((num, idx) => (
+                          <React.Fragment key={num}>
+                            <a
+                              href={`https://api.whatsapp.com/send?phone=91${num}&text=${whatsappDeskText}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="py-2.5 px-3 rounded-xl bg-[#123B66] hover:bg-[#0c2847] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+                              title={`Alert Doctor & Front Desk via WhatsApp (${num})`}
+                            >
+                              <Bell className="w-3.5 h-3.5" />
+                              <span>WhatsApp Desk {idx + 1} ({num})</span>
+                            </a>
 
-                        <a
-                          href={smsDoctorDesk}
-                          onClick={(e) =>
-                            handleDesktopSmsClick(e, smsDoctorDeskBody, () =>
-                              showToast("Desk alert SMS copied to clipboard (SMS opens natively on phones).")
-                            )
-                          }
-                          className="py-2.5 px-3 rounded-xl bg-[#2878B9] hover:bg-[#1f5f93] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors"
-                          title="Alert Doctor & Front Desk via SMS (8317399068)"
-                        >
-                          <Phone className="w-3.5 h-3.5" />
-                          <span>SMS Desk (8317399068)</span>
-                        </a>
+                            <a
+                              href={`sms:+91${num}?&body=${encodeURIComponent(smsDoctorDeskBody)}`}
+                              onClick={(e) =>
+                                handleDesktopSmsClick(e, smsDoctorDeskBody, () =>
+                                  showToast(`Desk alert SMS for ${num} copied to clipboard (SMS opens natively on phones).`)
+                                )
+                              }
+                              className="py-2.5 px-3 rounded-xl bg-[#2878B9] hover:bg-[#1f5f93] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+                              title={`Alert Doctor & Front Desk via SMS (${num})`}
+                            >
+                              <Phone className="w-3.5 h-3.5" />
+                              <span>SMS Desk {idx + 1} ({num})</span>
+                            </a>
+                          </React.Fragment>
+                        ))}
                       </div>
                     </div>
                   </div>
@@ -3582,7 +4295,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           {/* New Walk-in Appointment Modal */}
           {showAddModal && (
             <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
-              <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-[#E4EDE5] relative">
+              <div className="bg-white rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl border border-[#E4EDE5] relative">
                 <button
                   onClick={() => setShowAddModal(false)}
                   className="absolute top-4 right-4 p-1.5 rounded-full text-[#102E28]/60 hover:text-[#102E28]"
@@ -3648,17 +4361,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     />
                   </div>
 
-                  <div>
-                    <label className="block font-semibold mb-1">Mobile Number</label>
-                    <input
-                      type="tel"
-                      required
-                      placeholder="10-digit phone"
-                      value={newApt.phone}
-                      onChange={(e) => setNewApt({ ...newApt, phone: e.target.value })}
-                      className={inputCls}
+                    <div>
+                      <label className="block font-semibold mb-1">Mobile Number</label>
+                      <input
+                        type="tel"
+                        required
+                        placeholder="10-digit phone"
+                        value={newApt.phone}
+                        onChange={(e) => setNewApt({ ...newApt, phone: e.target.value })}
+                        className={inputCls}
+                      />
+                    </div>
+
+                    <ReferenceByField
+                      compact
+                      idPrefix="walkin"
+                      value={newApt.reference}
+                      onChange={(val) => setNewApt({ ...newApt, reference: val })}
                     />
-                  </div>
 
                   <div>
                     <label className="block font-semibold mb-1">Doctor</label>
