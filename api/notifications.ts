@@ -5,7 +5,7 @@ import {
   errorResponse,
   isStaffAuthorized,
 } from "./_db.js";
-import { getConfiguredNotificationChannels } from "./_notify.js";
+import { dispatchNewBookingNotification, getConfiguredNotificationChannels } from "./_notify.js";
 import { NOTIFICATION_PHONES } from "../src/services/appointmentService.js";
 
 export async function GET(request: Request) {
@@ -75,5 +75,38 @@ export async function PATCH(request: Request) {
   } catch (err) {
     console.error("PATCH /api/notifications failed:", err);
     return errorResponse("Failed to update notification status.", 500);
+  }
+}
+
+export async function POST(request: Request) {
+  if (!isStaffAuthorized(request)) {
+    return errorResponse("Unauthorized. Admin login required to test notifications.", 401);
+  }
+
+  try {
+    await ensureDatabaseReady();
+    const sql = getSql();
+    const result = await dispatchNewBookingNotification(sql, {
+      refId: `TEST-${new Date().toISOString().slice(0, 10)}`,
+      patientId: "TEST-ALERT",
+      patientName: "V-KARE System Alert Test",
+      phone: "8317399068",
+      reference: "System Test",
+      doctor: "Dr. Keerthi Sundar",
+      department: "Clinic Reception Alert",
+      date: new Date().toISOString().slice(0, 10),
+      timeSlot: "Immediate Test",
+      consultationType: "In-Person (Clinic Visit)",
+      message: "Test notification to verify 8317399068 & 9980999068 delivery.",
+    });
+
+    return jsonResponse({
+      ok: true,
+      configuredChannels: getConfiguredNotificationChannels(),
+      dispatch: result,
+    });
+  } catch (err) {
+    console.error("POST /api/notifications failed:", err);
+    return errorResponse("Failed to dispatch test notification.", 500);
   }
 }

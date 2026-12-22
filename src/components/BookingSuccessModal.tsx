@@ -13,6 +13,7 @@ interface BookingSuccessModalProps {
   data: AppointmentData | null;
   refId: string;
   patientId?: string;
+  autoNotifiedTargets?: string[];
   onClose: () => void;
 }
 
@@ -20,6 +21,7 @@ export const BookingSuccessModal: React.FC<BookingSuccessModalProps> = ({
   data,
   refId,
   patientId,
+  autoNotifiedTargets = [],
   onClose,
 }) => {
   const [smsCopiedPhone, setSmsCopiedPhone] = useState<string | null>(null);
@@ -100,9 +102,19 @@ export const BookingSuccessModal: React.FC<BookingSuccessModalProps> = ({
         {/* Appointment Summary */}
         <div className="p-5 sm:p-7 space-y-4">
           {/* Notification Alert Target Box */}
-          <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 sm:gap-3">
+          <div
+            className={`p-3 rounded-2xl flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 sm:gap-3 border ${
+              autoNotifiedTargets.length > 0
+                ? "bg-emerald-50 border-emerald-200"
+                : "bg-amber-50 border-amber-200"
+            }`}
+          >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-8 h-8 rounded-full bg-amber-600 text-white flex items-center justify-center flex-shrink-0">
+              <div
+                className={`w-8 h-8 rounded-full text-white flex items-center justify-center flex-shrink-0 ${
+                  autoNotifiedTargets.length > 0 ? "bg-emerald-600" : "bg-amber-600"
+                }`}
+              >
                 <Bell className="w-4 h-4" />
               </div>
               <div className="text-xs min-w-0">
@@ -117,13 +129,21 @@ export const BookingSuccessModal: React.FC<BookingSuccessModalProps> = ({
                     </React.Fragment>
                   ))}
                 </div>
-                <div className="text-amber-800 text-[11px]">
-                  Instant booking alert logged for reception desk approval
+                <div className={autoNotifiedTargets.length > 0 ? "text-emerald-800 text-[11px] font-medium" : "text-amber-800 text-[11px]"}>
+                  {autoNotifiedTargets.length > 0
+                    ? `Automatic WhatsApp notification sent to ${autoNotifiedTargets.join(" & ")}`
+                    : "Booking alert logged for reception desk approval"}
                 </div>
               </div>
             </div>
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 whitespace-nowrap">
-              Pending Approval
+            <span
+              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border whitespace-nowrap ${
+                autoNotifiedTargets.length > 0
+                  ? "bg-emerald-100 text-emerald-900 border-emerald-300"
+                  : "bg-amber-100 text-amber-900 border-amber-300"
+              }`}
+            >
+              {autoNotifiedTargets.length > 0 ? "Auto-Notified" : "Pending Approval"}
             </span>
           </div>
 

@@ -16,7 +16,14 @@ export interface NotificationChannelResult {
 export function getConfiguredNotificationChannels(): string[] {
   const active: string[] = ["admin_portal_realtime", "whatsapp_sms_links"];
   if (process.env.FAST2SMS_API_KEY) active.push("fast2sms");
-  if (process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN) active.push("twilio");
+  const hasTwilioAuth = Boolean(
+    process.env.TWILIO_ACCOUNT_SID &&
+      (process.env.TWILIO_AUTH_TOKEN ||
+        (process.env.TWILIO_API_KEY && process.env.TWILIO_API_SECRET))
+  );
+  if (hasTwilioAuth && (process.env.TWILIO_FROM_NUMBER || process.env.TWILIO_WHATSAPP_FROM)) {
+    active.push("twilio");
+  }
   if (process.env.CALLMEBOT_APIKEY_8317399068 || process.env.CALLMEBOT_APIKEY_9980999068) {
     active.push("callmebot_whatsapp");
   }
@@ -81,10 +88,18 @@ export async function dispatchNewBookingNotification(
   // 2. Optional Twilio SMS / WhatsApp -> sends to both +918317399068 & +919980999068
   const twilioSid = (process.env.TWILIO_ACCOUNT_SID || "").trim();
   const twilioToken = (process.env.TWILIO_AUTH_TOKEN || "").trim();
+  const twilioApiKey = (process.env.TWILIO_API_KEY || "").trim();
+  const twilioApiSecret = (process.env.TWILIO_API_SECRET || "").trim();
   const twilioFrom = (process.env.TWILIO_FROM_NUMBER || "").trim();
   const twilioWaFrom = (process.env.TWILIO_WHATSAPP_FROM || "").trim();
-  if (twilioSid && twilioToken && (twilioFrom || twilioWaFrom)) {
-    const authHeader = "Basic " + Buffer.from(`${twilioSid}:${twilioToken}`).toString("base64");
+  const twilioAuthPair =
+    twilioApiKey && twilioApiSecret
+      ? `${twilioApiKey}:${twilioApiSecret}`
+      : twilioSid && twilioToken
+      ? `${twilioSid}:${twilioToken}`
+      : "";
+  if (twilioSid && twilioAuthPair && (twilioFrom || twilioWaFrom)) {
+    const authHeader = "Basic " + Buffer.from(twilioAuthPair).toString("base64");
     const twilioUrl = `https://api.twilio.com/2010-04-01/Accounts/${twilioSid}/Messages.json`;
 
     for (const num of targets) {
@@ -175,16 +190,27 @@ export async function dispatchNewBookingNotification(
     if (!apiKey) continue;
     tasks.push(
       (async () => {
-        try {
-          const url = `https://api.callmebot.com/whatsapp.php?phone=91${num}&text=${encodeURIComponent(
+        const tryCallMeBot = async (phoneParam: string) => {
+          const url = `https://api.callmebot.com/whatsapp.php?phone=${phoneParam}&text=${encodeURIComponent(
             whatsappText
           )}&apikey=${encodeURIComponent(apiKey)}`;
-          const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+          const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+          const bodyText = await res.text().catch(() => "");
+          const hasErrorText = /error|invalid|not\s+found|not\s+activated|wrong/i.test(bodyText);
+          const ok = res.ok && !hasErrorText;
+          return { ok, status: res.status, bodyText: bodyText.replace(/<[^>]+>/g, " ").trim().slice(0, 140) };
+        };
+
+        try {
+          let attempt = await tryCallMeBot(`91${num}`);
+          if (!attempt.ok && /phone/i.test(attempt.bodyText)) {
+            attempt = await tryCallMeBot(`%2B91${num}`);
+          }
           channels.push({
             channel: "callmebot_whatsapp",
             target: num,
-            status: res.ok ? "sent" : "failed",
-            detail: `HTTP ${res.status}`,
+            status: attempt.ok ? "sent" : "failed",
+            detail: attempt.bodyText ? `HTTP ${attempt.status}: ${attempt.bodyText}` : `HTTP ${attempt.status}`,
           });
         } catch (err: any) {
           channels.push({

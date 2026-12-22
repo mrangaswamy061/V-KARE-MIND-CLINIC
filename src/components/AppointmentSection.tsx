@@ -24,7 +24,12 @@ interface AppointmentSectionProps {
   preselectedDoctor?: string;
   preselectedService?: string;
   preselectSeq?: number;
-  onSuccess: (data: AppointmentData, refId: string, patientId?: string) => void;
+  onSuccess: (
+    data: AppointmentData,
+    refId: string,
+    patientId?: string,
+    autoNotifiedTargets?: string[]
+  ) => void;
 }
 
 export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
@@ -140,6 +145,7 @@ export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
     let refId = "";
     let patientId = "";
     let record: any = null;
+    let autoNotifiedTargets: string[] = [];
 
     try {
       const res = await apiJson<{
@@ -147,6 +153,9 @@ export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
         refId: string;
         patientId: string;
         appointment: any;
+        notificationDispatch?: {
+          channels?: Array<{ target?: string; status?: string }>;
+        };
       }>("/api/appointments", {
         method: "POST",
         body: JSON.stringify(submittedData),
@@ -154,6 +163,12 @@ export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
       refId = res.refId;
       patientId = res.patientId;
       record = res.appointment;
+      const sentChannels = (res.notificationDispatch?.channels || []).filter(
+        (c) => c.status === "sent" && c.target
+      );
+      autoNotifiedTargets = Array.from(
+        new Set(sentChannels.map((c) => String(c.target)))
+      );
     } catch {
       const localRef = getNextApptRef(submittedData.date);
       refId = localRef.refId;
@@ -194,7 +209,7 @@ export const AppointmentSection: React.FC<AppointmentSectionProps> = ({
 
     setLoading(false);
     setSuccessNotice({ refId, patientId, patientName: submittedData.patientName });
-    onSuccess({ ...submittedData, patientId }, refId, patientId);
+    onSuccess({ ...submittedData, patientId }, refId, patientId, autoNotifiedTargets);
     setFormData({
       patientName: "",
       age: "",

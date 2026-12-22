@@ -45,6 +45,7 @@ export default function App() {
     data: AppointmentData;
     refId: string;
     patientId?: string;
+    autoNotifiedTargets?: string[];
   } | null>(null);
 
   // Sync browser tab title to active modal / portal / view
@@ -253,7 +254,9 @@ export default function App() {
           preselectedDoctor={preselectedDoctor}
           preselectedService={preselectedService}
           preselectSeq={preselectSeq}
-          onSuccess={(data, refId, patientId) => setBookingSuccess({ data, refId, patientId })}
+          onSuccess={(data, refId, patientId, autoNotifiedTargets) =>
+            setBookingSuccess({ data, refId, patientId, autoNotifiedTargets })
+          }
         />
       </main>
 
@@ -280,6 +283,7 @@ export default function App() {
         data={bookingSuccess?.data || null}
         refId={bookingSuccess?.refId || ""}
         patientId={bookingSuccess?.patientId || bookingSuccess?.data?.patientId || ""}
+        autoNotifiedTargets={bookingSuccess?.autoNotifiedTargets}
         onClose={() => setBookingSuccess(null)}
       />
 
