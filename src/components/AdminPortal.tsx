@@ -61,6 +61,13 @@ import {
 import { ReferenceByField } from "./ReferenceByField";
 import { PatientSheetTab } from "./PatientSheetTab";
 import {
+  SHEET_TIME_SLOT_OPTIONS,
+  buildAppointmentReminderMessage,
+  buildWhatsAppDirectLink,
+  formatReadableDate,
+  isValidIsoDate,
+} from "../utils/patientSheet";
+import {
   filterApprovedForExcel,
   getLinkedExcelFileName,
   isApprovedAppointmentStatus,
@@ -94,6 +101,8 @@ interface AppointmentRecord {
   date: string;
   timeSlot: string;
   consultationType: string;
+  nextAppointment?: string;
+  nextAppointmentTime?: string;
   message?: string;
   status: "Pending" | "Confirmed" | "Completed" | "Cancelled";
   createdAt: string;
@@ -116,6 +125,7 @@ interface PatientRecord {
   visitCount?: number;
   lastVisit: string;
   nextAppointment?: string;
+  nextAppointmentTime?: string;
   paymentStatus?: string;
   notes?: string;
 }
@@ -281,8 +291,28 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     date: new Date().toISOString().split("T")[0],
     timeSlot: "11:00 AM - 12:00 PM",
     consultationType: "In-Person (Clinic Visit)",
+    nextAppointment: "",
+    nextAppointmentTime: "",
     message: "Walk-in patient registration",
   });
+  const [nextApptEditor, setNextApptEditor] = useState<{
+    regId?: string;
+    appointmentId?: string;
+    patientName: string;
+    phone: string;
+    age?: string;
+    gender?: string;
+    parentName?: string;
+    address?: string;
+    email?: string;
+    reference?: string;
+    department?: string;
+    doctor?: string;
+    lastVisit?: string;
+    date: string;
+    time: string;
+    saving: boolean;
+  } | null>(null);
 
   // Live Booking Alerts (8317399068 / 9980999068)
   const [liveBookingAlert, setLiveBookingAlert] = useState<AppointmentRecord | null>(null);
@@ -864,6 +894,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       if (previewScreenshot) setPreviewScreenshot(null);
       else if (showReportModal) setShowReportModal(false);
       else if (approvedAppointmentForConfirmation) setApprovedAppointmentForConfirmation(null);
+      else if (nextApptEditor) setNextApptEditor(null);
       else if (selectedPatientForDetails) setSelectedPatientForDetails(null);
       else if (showAddModal) setShowAddModal(false);
       else if (showDoctorModal) setShowDoctorModal(false);
@@ -880,6 +911,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     previewScreenshot,
     showReportModal,
     approvedAppointmentForConfirmation,
+    nextApptEditor,
     selectedPatientForDetails,
     showAddModal,
     showDoctorModal,
@@ -1224,8 +1256,129 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       date: new Date().toISOString().split("T")[0],
       timeSlot: "11:00 AM - 12:00 PM",
       consultationType: "In-Person (Clinic Visit)",
+      nextAppointment: "",
+      nextAppointmentTime: "",
       message: "Walk-in patient registration",
     });
+  };
+
+  const openAdminNextApptEditor = (opts: {
+    patient?: PatientRecord;
+    appointment?: AppointmentRecord;
+  }) => {
+    const p = opts.patient;
+    const a = opts.appointment;
+    const rawDate = (a?.nextAppointment || p?.nextAppointment || "").trim();
+    const rawTime = (a?.nextAppointmentTime || p?.nextAppointmentTime || "").trim();
+    setNextApptEditor({
+      regId: p?.regId || a?.patientId || "",
+      appointmentId: a?.id || a?.refId || "",
+      patientName: a?.patientName || p?.name || "Patient",
+      phone: a?.phone || p?.phone || "",
+      age: a?.age || p?.age || "",
+      gender: a?.gender || p?.gender || "",
+      parentName: a?.parentName || p?.parent || "",
+      address: p?.address || "Tumkur",
+      email: a?.email || p?.email || "",
+      reference: a?.reference || p?.reference || "",
+      department: a?.department || p?.service || "",
+      doctor: a?.doctor || p?.consultantDoctor || "",
+      lastVisit: a?.date || p?.lastVisit || "",
+      date: isValidIsoDate(rawDate) ? rawDate : "",
+      time: rawTime,
+      saving: false,
+    });
+  };
+
+  const handleSaveAdminNextAppt = async (clearDate: boolean = false) => {
+    if (!nextApptEditor) return;
+    const targetDate = clearDate ? "" : nextApptEditor.date.trim();
+    const targetTime = clearDate ? "" : nextApptEditor.time.trim();
+
+    if (targetDate && !isValidIsoDate(targetDate)) {
+      showToast("Please pick a valid next appointment date.");
+      return;
+    }
+
+    setNextApptEditor((prev) => (prev ? { ...prev, saving: true } : null));
+    try {
+      const res = await apiJson<{
+        ok: boolean;
+        patient?: PatientRecord;
+        appointment?: AppointmentRecord;
+        nextAppointmentDate: string;
+        nextAppointmentTime: string;
+      }>("/api/patients", {
+        method: "PATCH",
+        body: JSON.stringify({
+          regId: nextApptEditor.regId,
+          appointmentId: nextApptEditor.appointmentId,
+          patientName: nextApptEditor.patientName,
+          phone: nextApptEditor.phone,
+          age: nextApptEditor.age,
+          gender: nextApptEditor.gender,
+          parentName: nextApptEditor.parentName,
+          address: nextApptEditor.address,
+          email: nextApptEditor.email,
+          reference: nextApptEditor.reference,
+          department: nextApptEditor.department,
+          doctor: nextApptEditor.doctor,
+          lastVisit: nextApptEditor.lastVisit,
+          nextAppointmentDate: targetDate,
+          nextAppointmentTime: targetTime,
+        }),
+      });
+
+      const updatedPatients = patients.map((p) => {
+        if (nextApptEditor.regId && p.regId === nextApptEditor.regId) {
+          return res.patient
+            ? { ...p, ...res.patient }
+            : { ...p, nextAppointment: targetDate, nextAppointmentTime: targetTime };
+        }
+        return p;
+      });
+      setPatients(updatedPatients);
+      localStorage.setItem("vkare_registered_patients", JSON.stringify(updatedPatients));
+
+      const updatedApts = appointments.map((a) => {
+        if (
+          (nextApptEditor.appointmentId && (a.id === nextApptEditor.appointmentId || a.refId === nextApptEditor.appointmentId)) ||
+          (!nextApptEditor.appointmentId && nextApptEditor.regId && a.patientId === nextApptEditor.regId)
+        ) {
+          return { ...a, nextAppointment: targetDate, nextAppointmentTime: targetTime };
+        }
+        return a;
+      });
+      setAppointments(updatedApts);
+      localStorage.setItem("vkare_appointments", JSON.stringify(updatedApts));
+
+      setSelectedPatientForDetails((prev) => {
+        if (!prev) return null;
+        const matchPat = nextApptEditor.regId && prev.patient?.regId === nextApptEditor.regId;
+        const matchApt = nextApptEditor.appointmentId && prev.appointment?.id === nextApptEditor.appointmentId;
+        if (!matchPat && !matchApt) return prev;
+        return {
+          patient: prev.patient
+            ? { ...prev.patient, nextAppointment: targetDate, nextAppointmentTime: targetTime }
+            : prev.patient,
+          appointment: prev.appointment
+            ? { ...prev.appointment, nextAppointment: targetDate, nextAppointmentTime: targetTime }
+            : prev.appointment,
+        };
+      });
+
+      showToast(
+        targetDate
+          ? `Next appointment saved for ${nextApptEditor.patientName}: ${formatReadableDate(targetDate)} (synced to Yearly Patient Sheet).`
+          : `Cleared next appointment for ${nextApptEditor.patientName}.`,
+        4000
+      );
+      setNextApptEditor(null);
+      window.dispatchEvent(new CustomEvent("vkare_appointments_updated"));
+    } catch (err: any) {
+      showToast(err?.message || "Failed to save next appointment.", 4500);
+      setNextApptEditor((prev) => (prev ? { ...prev, saving: false } : null));
+    }
   };
 
   const exportToCSV = () => {
@@ -2632,6 +2785,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <th className="py-3 px-3">Contact Phone</th>
                         <th className="py-3 px-3">Doctor / Specialty</th>
                         <th className="py-3 px-3">Date & Slot</th>
+                        <th className="py-3 px-3">Next Appointment</th>
                         <th className="py-3 px-3">Mode</th>
                         <th className="py-3 px-3 text-center">Status</th>
                         <th className="py-3 px-4 text-center min-w-[210px]">Actions</th>
@@ -2640,7 +2794,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <tbody className="divide-y divide-[#E4EDE5]/60">
                       {filteredAppointments.length === 0 ? (
                         <tr>
-                          <td colSpan={9} className="py-8 text-center text-[#102E28]/50">
+                          <td colSpan={10} className="py-8 text-center text-[#102E28]/50">
                             No appointments found matching current filters.
                           </td>
                         </tr>
@@ -2693,6 +2847,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               <td className="py-3.5 px-3 whitespace-nowrap">
                                 <div className="font-semibold">{apt.date}</div>
                                 <div className="text-[10px] text-[#102E28]/60">{apt.timeSlot}</div>
+                              </td>
+                              <td className="py-3.5 px-3 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => openAdminNextApptEditor({ appointment: { ...apt, patientId: patientIdDisplay } })}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-colors cursor-pointer ${
+                                    apt.nextAppointment && isValidIsoDate(apt.nextAppointment)
+                                      ? "bg-[#E4EDE5]/70 border-[#315C49]/30 text-[#102E28] hover:border-[#315C49]"
+                                      : "bg-white border-dashed border-[#315C49]/40 text-[#315C49] hover:bg-[#E4EDE5]/50"
+                                  }`}
+                                  title="Add or edit next appointment date"
+                                >
+                                  <CalendarClock className="w-3 h-3 text-[#315C49]" />
+                                  <span>
+                                    {apt.nextAppointment
+                                      ? formatReadableDate(apt.nextAppointment)
+                                      : "Add Next"}
+                                  </span>
+                                  {apt.nextAppointment && <Pencil className="w-2.5 h-2.5 opacity-60" />}
+                                </button>
                               </td>
                               <td className="py-3.5 px-3">
                                 <span
@@ -2904,13 +3078,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <th className="py-3 px-4">Mobile</th>
                         <th className="py-3 px-4">Department / Clinical Notes</th>
                         <th className="py-3 px-4">Last Visit</th>
+                        <th className="py-3 px-4">Next Appointment</th>
                         <th className="py-3 px-4 text-right">Details</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E4EDE5]/60">
                       {filteredPatients.length === 0 ? (
                         <tr>
-                          <td colSpan={9} className="py-12 text-center text-[#102E28]/60">
+                          <td colSpan={10} className="py-12 text-center text-[#102E28]/60">
                             <Users className="w-8 h-8 mx-auto text-[#102E28]/30 mb-2" />
                             <p className="font-semibold text-sm text-[#102E28]">No Patient Records Found</p>
                             <p className="text-xs text-[#102E28]/50 mt-1">
@@ -2953,6 +3128,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <td className="py-3 px-4 text-[#315C49] font-medium">{p.service}</td>
                             <td className="py-3 px-4 font-mono text-[11px] text-[#102E28]/60">
                               {p.lastVisit}
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => openAdminNextApptEditor({ patient: p })}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-colors cursor-pointer ${
+                                  p.nextAppointment && isValidIsoDate(p.nextAppointment)
+                                    ? "bg-[#E4EDE5]/70 border-[#315C49]/30 text-[#102E28] hover:border-[#315C49]"
+                                    : "bg-white border-dashed border-[#315C49]/40 text-[#315C49] hover:bg-[#E4EDE5]/50"
+                                }`}
+                                title={
+                                  p.nextAppointment
+                                    ? `Next appointment: ${p.nextAppointment} (click to edit)`
+                                    : "Add next appointment date"
+                                }
+                              >
+                                <CalendarClock className="w-3 h-3 text-[#315C49]" />
+                                <span className="max-w-[120px] truncate">
+                                  {p.nextAppointment
+                                    ? isValidIsoDate(p.nextAppointment)
+                                      ? formatReadableDate(p.nextAppointment)
+                                      : p.nextAppointment
+                                    : "Add Next"}
+                                </span>
+                                {p.nextAppointment && <Pencil className="w-2.5 h-2.5 opacity-60 flex-shrink-0" />}
+                              </button>
                             </td>
                             <td className="py-3 px-4 text-right">
                               <button
@@ -4238,6 +4439,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             {modeVal}
                           </span>
                         </div>
+                        <div className="col-span-2 pt-2 border-t border-[#E4EDE5] flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="text-[10px] uppercase font-bold text-[#315C49] block">
+                              Next Appointment
+                            </span>
+                            <span className="font-bold text-[#102E28] text-xs">
+                              {(apt?.nextAppointment || pat?.nextAppointment)
+                                ? isValidIsoDate(apt?.nextAppointment || pat?.nextAppointment)
+                                  ? `${formatReadableDate(apt?.nextAppointment || pat?.nextAppointment)}${
+                                      apt?.nextAppointmentTime || pat?.nextAppointmentTime
+                                        ? ` • ${apt?.nextAppointmentTime || pat?.nextAppointmentTime}`
+                                        : ""
+                                    }`
+                                  : apt?.nextAppointment || pat?.nextAppointment
+                                : "Not scheduled yet"}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openAdminNextApptEditor({ appointment: apt, patient: pat })}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#315C49] hover:bg-[#204033] text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            <CalendarClock className="w-3.5 h-3.5" />
+                            <span>
+                              {(apt?.nextAppointment || pat?.nextAppointment) ? "Edit Next Appt" : "Add Next Appt"}
+                            </span>
+                          </button>
+                        </div>
                       </div>
                     </div>
 
@@ -4314,6 +4543,141 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </div>
                     </div>
                   </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Admin Add / Edit Next Appointment Modal (Synced with Yearly Patient Sheet) */}
+          {nextApptEditor && (() => {
+            const readyText = buildAppointmentReminderMessage({
+              patientId: nextApptEditor.regId,
+              patientName: nextApptEditor.patientName,
+              consultantDoctor: nextApptEditor.doctor,
+              department: nextApptEditor.department,
+              nextAppointmentDate: nextApptEditor.date,
+              nextAppointmentTime: nextApptEditor.time,
+            });
+            const waLink = nextApptEditor.date
+              ? buildWhatsAppDirectLink(nextApptEditor.phone, readyText)
+              : null;
+
+            return (
+              <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
+                <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-[#E4EDE5] relative">
+                  <button
+                    type="button"
+                    onClick={() => setNextApptEditor(null)}
+                    className="absolute top-4 right-4 p-1.5 rounded-full text-[#102E28]/60 hover:text-[#102E28] cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+
+                  <div className="flex items-center gap-2 mb-1">
+                    <div className="p-2 rounded-xl bg-[#E4EDE5] text-[#315C49]">
+                      <CalendarClock className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="font-serif font-bold text-lg text-[#102E28]">
+                        {nextApptEditor.date ? "Edit Next Appointment" : "Add Next Appointment"}
+                      </h3>
+                      <p className="text-[11px] text-[#102E28]/65">
+                        <strong>{nextApptEditor.patientName}</strong>
+                        {nextApptEditor.phone ? ` • ${nextApptEditor.phone}` : ""}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-[#315C49] bg-[#E4EDE5]/50 border border-[#315C49]/15 rounded-xl px-3 py-2 my-3">
+                    Automatically syncs with the <strong>Yearly Patient Sheet</strong> and{" "}
+                    <strong>Ready WhatsApp Messages</strong> queue.
+                  </p>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleSaveAdminNextAppt(false);
+                    }}
+                    className="space-y-3.5 text-xs"
+                  >
+                    <div>
+                      <label className="block font-semibold mb-1">Next Appointment Date</label>
+                      <input
+                        type="date"
+                        value={nextApptEditor.date}
+                        onChange={(e) =>
+                          setNextApptEditor((prev) =>
+                            prev ? { ...prev, date: e.target.value } : null
+                          )
+                        }
+                        className={inputCls}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold mb-1">Time Slot (Optional)</label>
+                      <input
+                        list="vkare-admin-next-slots"
+                        placeholder="e.g. 10:00 AM - 11:00 AM"
+                        value={nextApptEditor.time}
+                        onChange={(e) =>
+                          setNextApptEditor((prev) =>
+                            prev ? { ...prev, time: e.target.value } : null
+                          )
+                        }
+                        className={inputCls}
+                      />
+                      <datalist id="vkare-admin-next-slots">
+                        {SHEET_TIME_SLOT_OPTIONS.map((slot) => (
+                          <option key={slot} value={slot} />
+                        ))}
+                      </datalist>
+                    </div>
+
+                    {waLink && (
+                      <a
+                        href={waLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full py-2 px-3 rounded-xl bg-[#25D366] hover:bg-[#1ebd5b] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>Send Ready WhatsApp Reminder</span>
+                      </a>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#E4EDE5]">
+                      {nextApptEditor.date ? (
+                        <button
+                          type="button"
+                          disabled={nextApptEditor.saving}
+                          onClick={() => void handleSaveAdminNextAppt(true)}
+                          className="px-3 py-2 rounded-xl text-red-700 bg-red-50 hover:bg-red-100 font-semibold cursor-pointer disabled:opacity-60"
+                        >
+                          Clear Date
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setNextApptEditor(null)}
+                          className="px-3.5 py-2 rounded-xl border border-[#E4EDE5] bg-[#F7F7F1] text-[#102E28] font-semibold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={nextApptEditor.saving}
+                          className="px-4 py-2 rounded-xl bg-[#315C49] hover:bg-[#204033] text-white font-bold cursor-pointer disabled:opacity-60"
+                        >
+                          {nextApptEditor.saving ? "Saving..." : "Save Next Appt"}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
                 </div>
               </div>
             );
@@ -4451,6 +4815,39 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <option value="02:30 PM - 04:30 PM">02:30 PM - 04:30 PM</option>
                         <option value="05:00 PM - 06:30 PM">05:00 PM - 06:30 PM</option>
                       </select>
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-2xl bg-[#E4EDE5]/50 border border-[#315C49]/20 space-y-2">
+                    <div className="flex items-center gap-1.5 font-bold text-[#315C49]">
+                      <CalendarClock className="w-3.5 h-3.5" />
+                      <span>Next Appointment (Optional)</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block font-semibold mb-1">Next Date</label>
+                        <input
+                          type="date"
+                          value={newApt.nextAppointment}
+                          onChange={(e) => setNewApt({ ...newApt, nextAppointment: e.target.value })}
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold mb-1">Next Time</label>
+                        <input
+                          list="vkare-walkin-next-slots"
+                          placeholder="e.g. 11:00 AM"
+                          value={newApt.nextAppointmentTime}
+                          onChange={(e) => setNewApt({ ...newApt, nextAppointmentTime: e.target.value })}
+                          className={inputCls}
+                        />
+                        <datalist id="vkare-walkin-next-slots">
+                          {SHEET_TIME_SLOT_OPTIONS.map((slot) => (
+                            <option key={slot} value={slot} />
+                          ))}
+                        </datalist>
+                      </div>
                     </div>
                   </div>
 

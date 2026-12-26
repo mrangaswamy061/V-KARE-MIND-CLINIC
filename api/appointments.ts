@@ -84,6 +84,7 @@ async function syncApprovedPatientToSheet(
     const baseId = `PS-${sheetPeriod}-${String(maxSerial + 1).padStart(4, "0")}`;
     const rawNext = String(patient?.nextAppointment || "").trim();
     const nextApptDate = isValidIsoDate(rawNext) ? rawNext : "";
+    const nextApptTime = nextApptDate ? String(patient?.nextAppointmentTime || "").trim() : "";
     const reminderStatus = nextApptDate ? "Pending" : "No Date";
 
     const doInsert = async (idToUse: string) => {
@@ -110,7 +111,7 @@ async function syncApprovedPatientToSheet(
           ${String(patient?.consultantDoctor || "")},
           ${visitDate},
           ${nextApptDate},
-          ${""},
+          ${nextApptTime},
           ${String(patient?.notes || "")},
           ${true},
           ${reminderStatus}
@@ -238,6 +239,8 @@ export async function POST(request: Request) {
       service: body?.department || matchedPatient?.service || "Mind & Brain Care",
       consultantDoctor: body?.doctor || matchedPatient?.consultantDoctor || "",
       lastVisit: body?.date || new Date().toISOString().split("T")[0],
+      nextAppointment: isValidIsoDate(body?.nextAppointment) ? String(body.nextAppointment).trim() : matchedPatient?.nextAppointment || "",
+      nextAppointmentTime: isValidIsoDate(body?.nextAppointment) ? String(body?.nextAppointmentTime || "").trim() : matchedPatient?.nextAppointmentTime || "",
       notes: body?.message || matchedPatient?.notes || "Clinic Consultation Booking",
     };
 
@@ -258,6 +261,8 @@ export async function POST(request: Request) {
       date: String(body?.date || ""),
       timeSlot: String(body?.timeSlot || ""),
       consultationType: String(body?.consultationType || "In-Person (Clinic Visit)"),
+      nextAppointment: isValidIsoDate(body?.nextAppointment) ? String(body.nextAppointment).trim() : "",
+      nextAppointmentTime: isValidIsoDate(body?.nextAppointment) ? String(body?.nextAppointmentTime || "").trim() : "",
       message: body?.message || "",
       id: refId,
       refId,
@@ -419,6 +424,7 @@ export async function PATCH(request: Request) {
         visitCount,
         lastVisit: merged.date || matchedPatient?.lastVisit || new Date().toISOString().split("T")[0],
         nextAppointment: merged.nextAppointment || matchedPatient?.nextAppointment || "",
+        nextAppointmentTime: merged.nextAppointmentTime || matchedPatient?.nextAppointmentTime || "",
         paymentStatus: merged.paymentStatus || matchedPatient?.paymentStatus || "",
         notes: merged.message || merged.doctorNotes || matchedPatient?.notes || "Clinic Consultation Booking",
       };
