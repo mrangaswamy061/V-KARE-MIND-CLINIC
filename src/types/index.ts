@@ -162,3 +162,70 @@ export interface PaymentTransaction {
   submittedAt: string;
   notes?: string;
 }
+
+export type PatientSheetReminderStatus =
+  | "No Date"
+  | "Pending"
+  | "Sending"
+  | "Sent"
+  | "Failed"
+  | "Skipped";
+
+export interface PatientSheetEntry {
+  id: string;
+  sheetPeriod: string;
+  patientId: string;
+  patientName: string;
+  age: string;
+  gender: string;
+  parentName: string;
+  address: string;
+  phone: string;
+  email: string;
+  reference: string;
+  department: string;
+  consultantDoctor: string;
+  lastVisitDate: string;
+  nextAppointmentDate: string;
+  nextAppointmentTime: string;
+  notes: string;
+  reminderEnabled: boolean;
+  reminderSentForDate: string;
+  reminderSentAt: string | null;
+  reminderStatus: PatientSheetReminderStatus;
+  reminderChannel: string;
+  reminderDetail: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PatientSheetReminderLog {
+  id: string;
+  sheetEntryId: string;
+  sheetPeriod: string;
+  patientName: string;
+  appointmentDate: string;
+  phone: string;
+  channel: string;
+  status: string;
+  detail: string;
+  messageText: string;
+  sentAt: string;
+}
+
+export interface WhatsAppGatewayStatus {
+  configured: boolean;
+  activeProvider: "meta_cloud" | "twilio_whatsapp" | "webhook" | null;
+  activeProviderLabel: string;
+  providers: {
+    metaCloud: boolean;
+    metaTemplate: boolean;
+    twilioWhatsapp: boolean;
+    twilioTemplate: boolean;
+    webhook: boolean;
+  };
+  cronSecretConfigured: boolean;
+  dailyScheduleIst: string;
+  todayIst: string;
+  currentPeriod: string;
+}

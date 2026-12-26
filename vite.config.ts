@@ -41,6 +41,8 @@ function localApiPlugin(): Plugin {
     "/api/clinic-data": "/api/clinic-data.ts",
     "/api/payments": "/api/payments.ts",
     "/api/notifications": "/api/notifications.ts",
+    "/api/patient-sheets": "/api/patient-sheets.ts",
+    "/api/send-appointment-reminders": "/api/send-appointment-reminders.ts",
     "/api/handover-clear": "/api/handover-clear.ts",
   };
 

@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { neon } from "@neondatabase/serverless";
 import {
   DOCTORS,
@@ -174,6 +175,67 @@ async function initSchemaAndSeed(): Promise<void> {
     )
   `;
 
+  await sql`
+    CREATE TABLE IF NOT EXISTS clinic_patient_sheets (
+      id TEXT PRIMARY KEY,
+      sheet_period TEXT NOT NULL,
+      patient_id TEXT NOT NULL DEFAULT '',
+      patient_name TEXT NOT NULL,
+      age TEXT NOT NULL DEFAULT '',
+      gender TEXT NOT NULL DEFAULT '',
+      parent_name TEXT NOT NULL DEFAULT '',
+      address TEXT NOT NULL DEFAULT 'Tumkur',
+      phone TEXT NOT NULL,
+      email TEXT NOT NULL DEFAULT '',
+      reference TEXT NOT NULL DEFAULT '',
+      department TEXT NOT NULL DEFAULT '',
+      consultant_doctor TEXT NOT NULL DEFAULT '',
+      last_visit_date TEXT NOT NULL DEFAULT '',
+      next_appointment_date TEXT NOT NULL DEFAULT '',
+      next_appointment_time TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      reminder_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      reminder_sent_for_date TEXT NOT NULL DEFAULT '',
+      reminder_sent_at TIMESTAMPTZ,
+      reminder_status TEXT NOT NULL DEFAULT 'No Date',
+      reminder_channel TEXT NOT NULL DEFAULT '',
+      reminder_detail TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+
+  await sql`
+    CREATE INDEX IF NOT EXISTS idx_clinic_patient_sheets_period
+    ON clinic_patient_sheets (sheet_period, created_at DESC)
+  `;
+
+  await sql`
+    CREATE INDEX IF NOT EXISTS idx_clinic_patient_sheets_next_appt
+    ON clinic_patient_sheets (next_appointment_date, reminder_enabled)
+  `;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS clinic_patient_sheet_reminders (
+      id TEXT PRIMARY KEY,
+      sheet_entry_id TEXT NOT NULL,
+      sheet_period TEXT NOT NULL,
+      patient_name TEXT NOT NULL,
+      appointment_date TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      status TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      message_text TEXT NOT NULL DEFAULT '',
+      sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+
+  await sql`
+    CREATE INDEX IF NOT EXISTS idx_clinic_ps_reminders_entry
+    ON clinic_patient_sheet_reminders (sheet_entry_id, sent_at DESC)
+  `;
+
   const metaRows = await sql`
     SELECT value FROM clinic_meta WHERE key = 'defaults_seeded_v1'
   `;
@@ -283,4 +345,29 @@ export function isStaffAuthorized(request: Request): boolean {
   const headerPass = (request.headers.get("x-vkare-staff-pass") || "").trim().toUpperCase();
   const authHeader = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim().toUpperCase();
   return headerPass === secret || authHeader === secret;
+}
+
+export function isCronOrStaffAuthorized(request: Request): {
+  authorized: boolean;
+  source: "cron" | "staff" | null;
+} {
+  if (isStaffAuthorized(request)) {
+    return { authorized: true, source: "staff" };
+  }
+
+  const cronSecret = (process.env.CRON_SECRET || "").trim();
+  if (cronSecret) {
+    const authHeader = (request.headers.get("authorization") || "").trim();
+    const expected = `Bearer ${cronSecret}`;
+    const actualBuf = Buffer.from(authHeader);
+    const expectedBuf = Buffer.from(expected);
+    if (
+      actualBuf.length === expectedBuf.length &&
+      timingSafeEqual(actualBuf, expectedBuf)
+    ) {
+      return { authorized: true, source: "cron" };
+    }
+  }
+
+  return { authorized: false, source: null };
 }

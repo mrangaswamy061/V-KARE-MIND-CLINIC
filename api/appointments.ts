@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   getSql,
   ensureDatabaseReady,
@@ -13,6 +14,123 @@ import {
   NOTIFICATION_PHONES,
 } from "../src/services/appointmentService.js";
 import { dispatchNewBookingNotification } from "./_notify.js";
+import {
+  getSheetPeriodForDate,
+  isValidIsoDate,
+} from "../src/utils/patientSheet.js";
+
+async function syncApprovedPatientToSheet(
+  sql: ReturnType<typeof getSql>,
+  patient: Record<string, any>
+): Promise<void> {
+  try {
+    const name = String(patient?.name || "").trim();
+    const phone = String(patient?.phone || "").trim();
+    if (!name || !phone) return;
+
+    const visitDate = isValidIsoDate(patient?.lastVisit) ? String(patient.lastVisit).trim() : "";
+    const sheetPeriod = getSheetPeriodForDate(visitDate || undefined);
+    const patientId = String(patient?.regId || "").trim();
+    const cleanPhone = phone.replace(/[^0-9]/g, "");
+
+    const existingRows = await sql`
+      SELECT id, last_visit_date FROM clinic_patient_sheets
+      WHERE sheet_period = ${sheetPeriod}
+        AND (
+          (${patientId} <> '' AND UPPER(patient_id) = UPPER(${patientId}))
+          OR (${cleanPhone} <> '' AND regexp_replace(phone, '[^0-9]', '', 'g') = ${cleanPhone} AND LOWER(TRIM(patient_name)) = LOWER(TRIM(${name})))
+        )
+      LIMIT 1
+    `;
+
+    if (existingRows.length > 0) {
+      const existing = existingRows[0];
+      const existingLastVisit = String(existing.last_visit_date || "");
+      const nextLastVisit =
+        visitDate && (!existingLastVisit || visitDate >= existingLastVisit)
+          ? visitDate
+          : existingLastVisit;
+      // Preserve admin-edited next_appointment_date and reminder fields!
+      await sql`
+        UPDATE clinic_patient_sheets
+        SET
+          last_visit_date = ${nextLastVisit},
+          department = COALESCE(NULLIF(${String(patient?.service || "").trim()}, ''), department),
+          consultant_doctor = COALESCE(NULLIF(${String(patient?.consultantDoctor || "").trim()}, ''), consultant_doctor),
+          age = CASE WHEN ${String(patient?.age || "").trim()} NOT IN ('', '—') THEN ${String(patient?.age || "").trim()} ELSE age END,
+          gender = CASE WHEN ${String(patient?.gender || "").trim()} NOT IN ('', '—') THEN ${String(patient?.gender || "").trim()} ELSE gender END,
+          parent_name = CASE WHEN ${String(patient?.parent || "").trim()} NOT IN ('', '—') THEN ${String(patient?.parent || "").trim()} ELSE parent_name END,
+          address = COALESCE(NULLIF(${String(patient?.address || "").trim()}, ''), address),
+          email = COALESCE(NULLIF(${String(patient?.email || "").trim()}, ''), email),
+          reference = COALESCE(NULLIF(${String(patient?.reference || "").trim()}, ''), reference),
+          updated_at = NOW()
+        WHERE id = ${String(existing.id)}
+      `;
+      return;
+    }
+
+    const periodRows = await sql`
+      SELECT id FROM clinic_patient_sheets WHERE sheet_period = ${sheetPeriod}
+    `;
+    let maxSerial = 0;
+    const rx = new RegExp(`^PS-${sheetPeriod}-(\\d+)`, "i");
+    for (const r of periodRows) {
+      const m = String(r.id || "").match(rx);
+      if (m && m[1]) {
+        const n = parseInt(m[1], 10);
+        if (!isNaN(n) && n > maxSerial) maxSerial = n;
+      }
+    }
+    const baseId = `PS-${sheetPeriod}-${String(maxSerial + 1).padStart(4, "0")}`;
+    const rawNext = String(patient?.nextAppointment || "").trim();
+    const nextApptDate = isValidIsoDate(rawNext) ? rawNext : "";
+    const reminderStatus = nextApptDate ? "Pending" : "No Date";
+
+    const doInsert = async (idToUse: string) => {
+      await sql`
+        INSERT INTO clinic_patient_sheets (
+          id, sheet_period, patient_id, patient_name, age, gender, parent_name, address,
+          phone, email, reference, department, consultant_doctor, last_visit_date,
+          next_appointment_date, next_appointment_time, notes, reminder_enabled,
+          reminder_status
+        )
+        VALUES (
+          ${idToUse},
+          ${sheetPeriod},
+          ${patientId},
+          ${name},
+          ${patient?.age && patient.age !== "—" ? String(patient.age) : ""},
+          ${patient?.gender && patient.gender !== "—" ? String(patient.gender) : ""},
+          ${patient?.parent && patient.parent !== "—" ? String(patient.parent) : ""},
+          ${String(patient?.address || "Tumkur")},
+          ${phone},
+          ${String(patient?.email || "")},
+          ${String(patient?.reference || "")},
+          ${String(patient?.service || "")},
+          ${String(patient?.consultantDoctor || "")},
+          ${visitDate},
+          ${nextApptDate},
+          ${""},
+          ${String(patient?.notes || "")},
+          ${true},
+          ${reminderStatus}
+        )
+      `;
+    };
+
+    try {
+      await doInsert(baseId);
+    } catch (err: any) {
+      if (err?.code === "23505") {
+        await doInsert(`${baseId}-${randomBytes(2).toString("hex").toUpperCase()}`);
+      } else {
+        throw err;
+      }
+    }
+  } catch (err) {
+    console.error("Auto-sync approved patient to patient sheet failed:", err);
+  }
+}
 
 export async function GET(request: Request) {
   if (!isStaffAuthorized(request)) {
@@ -172,6 +290,10 @@ export async function POST(request: Request) {
 
     await sql.transaction(ops);
 
+    if (isApprovedStatus) {
+      await syncApprovedPatientToSheet(sql, patientRecord);
+    }
+
     const notificationDispatch = await dispatchNewBookingNotification(sql, {
       refId,
       patientId,
@@ -325,6 +447,10 @@ export async function PATCH(request: Request) {
     `);
 
     await sql.transaction(ops);
+
+    if (savedPatient) {
+      await syncApprovedPatientToSheet(sql, savedPatient);
+    }
 
     return jsonResponse({ ok: true, appointment: merged, patient: savedPatient });
   } catch (err) {

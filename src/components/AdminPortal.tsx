@@ -37,6 +37,7 @@ import {
   Copy,
   Menu,
   FileSpreadsheet,
+  CalendarClock,
 } from "lucide-react";
 import { DOCTORS, CLINIC_INFO } from "../data/clinicData";
 import { useDynamicData } from "../hooks/useDynamicData";
@@ -58,6 +59,7 @@ import {
   buildBookingAlertSmsText,
 } from "../services/appointmentService";
 import { ReferenceByField } from "./ReferenceByField";
+import { PatientSheetTab } from "./PatientSheetTab";
 import {
   filterApprovedForExcel,
   getLinkedExcelFileName,
@@ -208,12 +210,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [isBlockedByOtherAdmin, setIsBlockedByOtherAdmin] = useState(false);
   const [sessionNotice, setSessionNotice] = useState("");
   const [activeTab, setActiveTab] = useState<
-    "appointments" | "patients" | "doctors" | "services" | "programs" | "awareness" | "payments" | "settings"
+    "appointments" | "patients" | "patient_sheet" | "doctors" | "services" | "programs" | "awareness" | "payments" | "settings"
   >(() => {
     const saved = sessionStorage.getItem("vkare_admin_active_tab");
     if (
       saved === "appointments" ||
       saved === "patients" ||
+      saved === "patient_sheet" ||
       saved === "doctors" ||
       saved === "services" ||
       saved === "programs" ||
@@ -2148,6 +2151,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 {[
                   { id: "appointments", label: `Appointments (${appointments.length})` },
                   { id: "patients", label: `Patients (${patients.length})` },
+                  { id: "patient_sheet", label: "Patient Sheet (Yearly)" },
                   { id: "doctors", label: `Doctors (${doctors.length})` },
                   { id: "services", label: `Services (${services.length})` },
                   { id: "programs", label: `Community (${programs.length})` },
@@ -2226,6 +2230,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               >
                 <Users className="w-3.5 h-3.5" />
                 <span>Patient Directory ({patients.length})</span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab("patient_sheet")}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  activeTab === "patient_sheet"
+                    ? "bg-[#315C49] text-white shadow-xs"
+                    : "text-[#102E28]/70 hover:bg-[#E4EDE5]/60 hover:text-[#102E28]"
+                }`}
+              >
+                <CalendarClock className="w-3.5 h-3.5" />
+                <span>Patient Sheet</span>
               </button>
 
               <button
@@ -2960,6 +2976,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </table>
                 </div>
               </div>
+            )}
+
+            {/* TAB 2B: YEARLY PATIENT SHEET & 1-CLICK WHATSAPP REMINDERS */}
+            {activeTab === "patient_sheet" && (
+              <PatientSheetTab
+                doctors={doctors}
+                services={services}
+                existingPatients={patients}
+                onToast={showToast}
+                onSyncMainPatients={() => void syncServerData()}
+              />
             )}
 
             {/* TAB 3: DOCTORS MANAGEMENT */}
@@ -3788,7 +3815,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           Patient Records Reset (Handover / Cleanup)
                         </span>
                         <span className="text-[11px] text-red-800/80 block mt-0.5 leading-relaxed">
-                          Clears only Appointments ({appointments.length}), Registered Patients ({patients.length}), and Payment Requests ({paymentRequests.length}). Clinical Services ({services.length}), Doctors ({doctors.length}), Community Programs, Awareness Hub, and Doctor Fee/QR settings are always preserved.
+                          Clears only Appointments ({appointments.length}), Registered Patients ({patients.length}), Yearly Patient Sheets, and Payment Requests ({paymentRequests.length}). Clinical Services ({services.length}), Doctors ({doctors.length}), Community Programs, Awareness Hub, and Doctor Fee/QR settings are always preserved.
                         </span>
                       </div>
                       <button
