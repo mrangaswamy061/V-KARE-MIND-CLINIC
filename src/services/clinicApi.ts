@@ -24,6 +24,15 @@ export function clearStaffPass(): void {
   }
 }
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
 export async function apiJson<T>(
   url: string,
   options: RequestInit = {}
@@ -49,16 +58,16 @@ export async function apiJson<T>(
     try {
       data = JSON.parse(text);
     } catch {
-      throw new Error(`Unexpected non-JSON response (${res.status})`);
+      throw new ApiError(`Unexpected non-JSON response (${res.status})`, res.status);
     }
   }
 
   if (!res.ok) {
-    throw new Error(data?.error || `Request failed (${res.status})`);
+    throw new ApiError(data?.error || `Request failed (${res.status})`, res.status);
   }
 
   if (data === null) {
-    throw new Error(`Empty response (${res.status})`);
+    throw new ApiError(`Empty response (${res.status})`, res.status);
   }
 
   return data as T;

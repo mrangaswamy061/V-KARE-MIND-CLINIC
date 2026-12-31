@@ -41,11 +41,14 @@ export interface Testimonial {
 
 export interface AppointmentData {
   patientId?: string;
+  visitNumber?: number;
   patientName: string;
   age?: string;
   gender?: string;
   parentName?: string;
+  father?: string;
   phone: string;
+  address?: string;
   email?: string;
   reference?: string;
   department: string;

@@ -38,6 +38,8 @@ export default function App() {
   const [preselectedDoctor, setPreselectedDoctor] = useState<string>("");
   const [preselectedService, setPreselectedService] = useState<string>("");
   const [preselectSeq, setPreselectSeq] = useState<number>(0);
+  const [requestedPatientId, setRequestedPatientId] = useState<string>("");
+  const [requestedPatientSeq, setRequestedPatientSeq] = useState<number>(0);
   const [isAdminOpen, setIsAdminOpen] = useState<boolean>(false);
   const [isDoctorPortalOpen, setIsDoctorPortalOpen] = useState<boolean>(false);
   const [patientPaymentId, setPatientPaymentId] = useState<string | null>(null);
@@ -254,6 +256,8 @@ export default function App() {
           preselectedDoctor={preselectedDoctor}
           preselectedService={preselectedService}
           preselectSeq={preselectSeq}
+          requestedPatientId={requestedPatientId}
+          requestedPatientSeq={requestedPatientSeq}
           onSuccess={(data, refId, patientId, autoNotifiedTargets) =>
             setBookingSuccess({ data, refId, patientId, autoNotifiedTargets })
           }
@@ -284,6 +288,12 @@ export default function App() {
         refId={bookingSuccess?.refId || ""}
         patientId={bookingSuccess?.patientId || bookingSuccess?.data?.patientId || ""}
         autoNotifiedTargets={bookingSuccess?.autoNotifiedTargets}
+        onBookAnotherForPatient={(pid) => {
+          setRequestedPatientId(pid);
+          setRequestedPatientSeq((n) => n + 1);
+          const el = document.getElementById("contact");
+          if (el) el.scrollIntoView({ behavior: "smooth" });
+        }}
         onClose={() => setBookingSuccess(null)}
       />
 

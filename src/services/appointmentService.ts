@@ -2,8 +2,125 @@
 
 export const APPOINTMENTS_STORAGE_KEY = "vkare_appointments";
 export const REGISTERED_PATIENTS_KEY = "vkare_registered_patients";
+export const REMEMBERED_PATIENTS_KEY = "vkare_remembered_patients";
 export const NOTIFICATION_PHONE = "8317399068";
 export const NOTIFICATION_PHONES = ["8317399068", "9980999068"] as const;
+
+export interface RememberedPatientProfile {
+  patientId: string;
+  patientName: string;
+  fatherName: string;
+  age: string;
+  gender?: string;
+  phone: string;
+  address?: string;
+  reference?: string;
+  doctor?: string;
+  department?: string;
+  visitCount: number;
+  lastDate?: string;
+  lastTimeSlot?: string;
+  updatedAt: string;
+}
+
+export function normalizePatientIdInput(raw?: string): string {
+  return String(raw || "")
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "");
+}
+
+export function normalizeTenDigitPhone(raw?: string): string {
+  const digits = String(raw || "").replace(/[^0-9]/g, "");
+  if (digits.length > 10 && digits.startsWith("91")) {
+    return digits.slice(-10);
+  }
+  if (digits.length === 11 && digits.startsWith("0")) {
+    return digits.slice(1);
+  }
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+export function getRememberedPatients(): RememberedPatientProfile[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(REMEMBERED_PATIENTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: RememberedPatientProfile[] = [];
+    for (const item of parsed) {
+      const pid = normalizePatientIdInput(item?.patientId);
+      if (!pid || seen.has(pid)) continue;
+      seen.add(pid);
+      out.push({
+        patientId: pid,
+        patientName: String(item?.patientName || "").trim(),
+        fatherName: String(item?.fatherName || "").trim(),
+        age: String(item?.age || "").trim(),
+        gender: String(item?.gender || "").trim(),
+        phone: String(item?.phone || "").trim(),
+        address: String(item?.address || "").trim(),
+        reference: String(item?.reference || "").trim(),
+        doctor: String(item?.doctor || "").trim(),
+        department: String(item?.department || "").trim(),
+        visitCount: Math.max(1, Number(item?.visitCount) || 1),
+        lastDate: String(item?.lastDate || "").trim(),
+        lastTimeSlot: String(item?.lastTimeSlot || "").trim(),
+        updatedAt: String(item?.updatedAt || ""),
+      });
+    }
+    return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  } catch {
+    return [];
+  }
+}
+
+export function saveRememberedPatient(
+  profile: Omit<RememberedPatientProfile, "updatedAt">
+): RememberedPatientProfile[] {
+  if (typeof localStorage === "undefined") return [];
+  const pid = normalizePatientIdInput(profile.patientId);
+  if (!pid) return getRememberedPatients();
+  const existing = getRememberedPatients();
+  const prev = existing.find((p) => p.patientId === pid);
+  const merged: RememberedPatientProfile = {
+    patientId: pid,
+    patientName: (profile.patientName || prev?.patientName || "").trim(),
+    fatherName: (profile.fatherName || prev?.fatherName || "").trim(),
+    age: (profile.age || prev?.age || "").trim(),
+    gender: (profile.gender || prev?.gender || "").trim(),
+    phone: (profile.phone || prev?.phone || "").trim(),
+    address: (profile.address !== undefined ? profile.address : prev?.address || "").trim(),
+    reference: (profile.reference !== undefined ? profile.reference : prev?.reference || "").trim(),
+    doctor: (profile.doctor || prev?.doctor || "").trim(),
+    department: (profile.department || prev?.department || "").trim(),
+    visitCount: Math.max(Number(profile.visitCount) || 0, prev?.visitCount || 0, 1),
+    lastDate: (profile.lastDate || prev?.lastDate || "").trim(),
+    lastTimeSlot: (profile.lastTimeSlot || prev?.lastTimeSlot || "").trim(),
+    updatedAt: new Date().toISOString(),
+  };
+  const next = [merged, ...existing.filter((p) => p.patientId !== pid)].slice(0, 10);
+  try {
+    localStorage.setItem(REMEMBERED_PATIENTS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+export function removeRememberedPatient(patientId: string): RememberedPatientProfile[] {
+  if (typeof localStorage === "undefined") return [];
+  const pid = normalizePatientIdInput(patientId);
+  const next = getRememberedPatients().filter((p) => p.patientId !== pid);
+  try {
+    localStorage.setItem(REMEMBERED_PATIENTS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
 
 export const REFERENCE_BY_OPTIONS = ["Self", "Doctor", "Social Media", "Others"] as const;
 export type ReferenceByOption = (typeof REFERENCE_BY_OPTIONS)[number];
@@ -36,11 +153,14 @@ export function splitReferenceValue(value?: string): { option: string; customTex
 export interface BookingAlertPayload {
   refId: string;
   patientId?: string;
+  visitNumber?: number;
   patientName: string;
   age?: string;
   gender?: string;
   parentName?: string;
+  father?: string;
   phone: string;
+  address?: string;
   email?: string;
   reference?: string;
   doctor: string;
@@ -53,16 +173,23 @@ export interface BookingAlertPayload {
 
 export function buildBookingAlertWhatsAppText(data: BookingAlertPayload): string {
   const displayPatientId = data.patientId || "VK-P001";
+  const fatherDisplay = data.father || data.parentName || "";
+  const visitLine =
+    data.visitNumber && data.visitNumber >= 1
+      ? `• *Visit #:* Visit #${data.visitNumber}${data.visitNumber >= 2 ? " (Returning Patient)" : ""}\n`
+      : "";
   return (
     `🚨 *NEW APPOINTMENT BOOKING - PENDING ADMIN APPROVAL*\n\n` +
     `• *Patient ID:* ${displayPatientId}\n` +
+    visitLine +
     `• *Appt Ref:* ${data.refId}\n` +
     `• *Status:* 🟡 Pending Admin Approval\n` +
     `• *Patient Name:* ${data.patientName}\n` +
+    (fatherDisplay ? `• *Father Name:* ${fatherDisplay}\n` : "") +
     (data.age ? `• *Age:* ${data.age} yrs\n` : "") +
     (data.gender ? `• *Gender:* ${data.gender}\n` : "") +
-    (data.parentName ? `• *Parent/Guardian:* ${data.parentName}\n` : "") +
     `• *Phone:* ${data.phone}\n` +
+    (data.address ? `• *Address:* ${data.address}\n` : "") +
     (data.email ? `• *Email:* ${data.email}\n` : "") +
     (data.reference ? `• *Reference By:* ${data.reference}\n` : "") +
     `• *Doctor:* ${data.doctor}\n` +
@@ -77,8 +204,13 @@ export function buildBookingAlertWhatsAppText(data: BookingAlertPayload): string
 
 export function buildBookingAlertSmsText(data: BookingAlertPayload): string {
   const displayPatientId = data.patientId || "VK-P001";
+  const fatherDisplay = data.father || data.parentName || "";
+  const visitPart = data.visitNumber && data.visitNumber >= 2 ? ` [Visit #${data.visitNumber}]` : "";
+  const fatherPart = fatherDisplay ? `, Father: ${fatherDisplay}` : "";
+  const agePart = data.age ? `, Age: ${data.age}` : "";
+  const addrPart = data.address ? `, Address: ${data.address}` : "";
   const refPart = data.reference ? `, Ref By: ${data.reference}` : "";
-  return `V-KARE ALERT: New booking pending approval. Ref: ${data.refId}, Patient ID: ${displayPatientId}, Patient: ${data.patientName} (${data.phone}), Doctor: ${data.doctor}, Date: ${data.date} (${data.timeSlot}), Mode: ${data.consultationType}${refPart}. Notes: ${data.message || "None"}.`;
+  return `V-KARE ALERT: New booking pending approval. Ref: ${data.refId}, Patient ID: ${displayPatientId}${visitPart}, Patient: ${data.patientName}${fatherPart}${agePart} (${data.phone})${addrPart}, Doctor: ${data.doctor}, Date: ${data.date} (${data.timeSlot}), Mode: ${data.consultationType}${refPart}. Notes: ${data.message || "None"}.`;
 }
 
 const MONTH_ABBRS = [
@@ -261,6 +393,8 @@ export function getOrRegisterPatientId(
   patientName: string,
   phone: string,
   extra?: {
+    patientId?: string;
+    address?: string;
     email?: string;
     message?: string;
     service?: string;
@@ -268,13 +402,20 @@ export function getOrRegisterPatientId(
     age?: string;
     gender?: string;
     parentName?: string;
+    father?: string;
     reference?: string;
     register?: boolean;
   }
 ): string {
-  const cleanPhone = (phone || "").trim().replace(/[^0-9]/g, "");
+  const cleanPhone = normalizeTenDigitPhone(phone);
   const cleanName = (patientName || "").trim();
+  const requestedPid = normalizePatientIdInput(extra?.patientId);
   const shouldRegister = extra?.register !== false;
+  const fatherVal = (extra?.father || extra?.parentName || "").trim();
+
+  if (typeof localStorage === "undefined") {
+    return requestedPid || "VK-P001";
+  }
 
   try {
     const regRaw = localStorage.getItem(REGISTERED_PATIENTS_KEY);
@@ -283,9 +424,12 @@ export function getOrRegisterPatientId(
     const aptList = aptRaw ? JSON.parse(aptRaw) : [];
 
     if (Array.isArray(regList)) {
-      // Find existing by phone + matching name, or exact name when phone is missing
+      // Find existing by explicit Patient ID first, then phone + matching name, or exact name when phone is missing
       const existingIdx = regList.findIndex((p: any) => {
-        const pPhone = (p.phone || "").replace(/[^0-9]/g, "");
+        if (requestedPid && normalizePatientIdInput(p.regId) === requestedPid) {
+          return true;
+        }
+        const pPhone = normalizeTenDigitPhone(p.phone);
         if (cleanPhone && pPhone) {
           return pPhone === cleanPhone && isSamePatientName(p.name, cleanName);
         }
@@ -301,11 +445,15 @@ export function getOrRegisterPatientId(
           existing.regId = pId;
           if (extra?.date) existing.lastVisit = extra.date;
           if (extra?.service) existing.service = extra.service;
+          if (extra?.address) existing.address = extra.address;
           if (extra?.email) existing.email = extra.email;
           if (extra?.message) existing.notes = extra.message;
           if (extra?.age) existing.age = extra.age;
           if (extra?.gender) existing.gender = extra.gender;
-          if (extra?.parentName) existing.parent = extra.parentName;
+          if (fatherVal) {
+            existing.parent = fatherVal;
+            existing.father = fatherVal;
+          }
           if (extra?.reference) existing.reference = extra.reference;
           localStorage.setItem(REGISTERED_PATIENTS_KEY, JSON.stringify(regList));
         }
@@ -314,7 +462,10 @@ export function getOrRegisterPatientId(
 
       if (!shouldRegister && Array.isArray(aptList)) {
         const existingApt = aptList.find((a: any) => {
-          const aPhone = String(a?.phone || "").replace(/[^0-9]/g, "");
+          if (requestedPid && normalizePatientIdInput(a?.patientId) === requestedPid) {
+            return true;
+          }
+          const aPhone = normalizeTenDigitPhone(a?.phone);
           if (cleanPhone && aPhone) {
             return aPhone === cleanPhone && isSamePatientName(a?.patientName, cleanName);
           }
@@ -323,6 +474,10 @@ export function getOrRegisterPatientId(
         if (existingApt && isExistingPatientId(existingApt.patientId)) {
           return existingApt.patientId;
         }
+      }
+
+      if (requestedPid) {
+        return requestedPid;
       }
 
       // New patient ID allocation
@@ -338,8 +493,9 @@ export function getOrRegisterPatientId(
           name: cleanName || `Patient ${nextNum}`,
           age: extra?.age || "—",
           gender: extra?.gender || "—",
-          parent: extra?.parentName || "—",
-          address: "Tumkur",
+          parent: fatherVal || "—",
+          father: fatherVal || "",
+          address: extra?.address?.trim() || "Tumkur",
           phone: cleanPhone || phone,
           email: extra?.email || "",
           reference: extra?.reference || "",
@@ -353,5 +509,5 @@ export function getOrRegisterPatientId(
     }
   } catch {}
 
-  return "VK-P001";
+  return requestedPid || "VK-P001";
 }

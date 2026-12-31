@@ -38,6 +38,10 @@ import {
   Menu,
   FileSpreadsheet,
   CalendarClock,
+  UserPlus,
+  History,
+  MapPin,
+  AlertCircle,
 } from "lucide-react";
 import { DOCTORS, CLINIC_INFO } from "../data/clinicData";
 import { useDynamicData } from "../hooks/useDynamicData";
@@ -45,7 +49,7 @@ import { Doctor, Service, CommunityProgram, AwarenessVideo, AwarenessBlog, Payme
 import { paymentService } from "../services/paymentService";
 import { compressImageFile } from "../utils/qrUtils";
 import { clearPatientDataOnly } from "../utils/handoverStorage";
-import { apiJson, setStaffPass, clearStaffPass } from "../services/clinicApi";
+import { apiJson, ApiError, setStaffPass, clearStaffPass } from "../services/clinicApi";
 import {
   formatApptRef,
   getNextApptRef,
@@ -54,6 +58,8 @@ import {
   handleDesktopSmsClick,
   isExistingPatientId,
   isSamePatientName,
+  normalizePatientIdInput,
+  normalizeTenDigitPhone,
   NOTIFICATION_PHONES,
   buildBookingAlertWhatsAppText,
   buildBookingAlertSmsText,
@@ -89,11 +95,14 @@ interface AppointmentRecord {
   id: string;
   refId?: string;
   patientId?: string;
+  visitNumber?: number | string;
   patientName: string;
   age?: string;
   gender?: string;
   parentName?: string;
+  father?: string;
   phone: string;
+  address?: string;
   email?: string;
   reference?: string;
   doctor: string;
@@ -279,18 +288,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     fileName: string;
   } | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [addModalMode, setAddModalMode] = useState<"new" | "existing">("new");
+  const [addAptError, setAddAptError] = useState("");
+  const [addAptLookupError, setAddAptLookupError] = useState("");
   const [newApt, setNewApt] = useState({
+    patientId: "",
     patientName: "",
     age: "",
     gender: "Male",
     parentName: "",
     phone: "",
+    address: "",
     reference: "",
     doctor: DOCTORS[0].name,
     department: DOCTORS[0].department,
     date: new Date().toISOString().split("T")[0],
     timeSlot: "11:00 AM - 12:00 PM",
     consultationType: "In-Person (Clinic Visit)",
+    status: "Pending" as "Pending" | "Confirmed",
     nextAppointment: "",
     nextAppointmentTime: "",
     message: "Walk-in patient registration",
@@ -625,6 +640,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         if (apt.email && !existing.email) {
           existing.email = apt.email;
         }
+        if (apt.address && (!existing.address || existing.address === "Tumkur")) {
+          existing.address = apt.address;
+        }
         if (apt.message && !existing.notes) {
           existing.notes = apt.message;
         }
@@ -634,8 +652,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         if (apt.gender && (!existing.gender || existing.gender === "—")) {
           existing.gender = apt.gender;
         }
-        if (apt.parentName && (!existing.parent || existing.parent === "—")) {
-          existing.parent = apt.parentName;
+        if ((apt.father || apt.parentName) && (!existing.parent || existing.parent === "—")) {
+          existing.parent = apt.father || apt.parentName;
+        }
+        if ((apt.father || apt.parentName) && !existing.father) {
+          existing.father = apt.father || apt.parentName;
         }
       } else {
         const regNum = patientMap.size + 1;
@@ -653,8 +674,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           name: apt.patientName,
           age: apt.age || "—",
           gender: apt.gender || "—",
-          parent: apt.parentName || "—",
-          address: (apt as any).address || "Tumkur",
+          parent: apt.father || apt.parentName || "—",
+          father: apt.father || apt.parentName || "",
+          address: apt.address || "Tumkur",
           phone: apt.phone || "—",
           email: apt.email || "",
           service: apt.department || "Mind & Brain Consultation",
@@ -1192,12 +1214,252 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     showToast("Unlinked local Excel file. Approvals will download website patient data.xlsx instead.");
   };
 
+  const getPatientAppointmentsHistory = (patientId?: string): AppointmentRecord[] => {
+    const pid = normalizePatientIdInput(patientId);
+    if (!pid) return [];
+    return appointments
+      .filter((a) => normalizePatientIdInput(a.patientId) === pid)
+      .sort((a, b) => {
+        const da = a.date || a.createdAt || "";
+        const db = b.date || b.createdAt || "";
+        return db.localeCompare(da);
+      });
+  };
+
+  const getNextVisitNumberForPatient = (patientId?: string, patient?: PatientRecord): number => {
+    const pid = normalizePatientIdInput(patientId);
+    const history = pid
+      ? appointments.filter(
+          (a) => normalizePatientIdInput(a.patientId) === pid && a.status !== "Cancelled"
+        )
+      : [];
+    let maxVisit = Number(patient?.visitCount || 0) || 0;
+    for (const a of history) {
+      const v = Number(a.visitNumber);
+      if (Number.isFinite(v) && v > maxVisit) maxVisit = v;
+    }
+    return Math.max(history.length, maxVisit) + 1;
+  };
+
+  const getKnownPatientsOptions = (): Array<{
+    patientId: string;
+    name: string;
+    phone: string;
+    fatherName: string;
+    age: string;
+    gender: string;
+    address: string;
+    reference: string;
+    doctor: string;
+    department: string;
+    visitCount: number;
+  }> => {
+    const map = new Map<string, {
+      patientId: string;
+      name: string;
+      phone: string;
+      fatherName: string;
+      age: string;
+      gender: string;
+      address: string;
+      reference: string;
+      doctor: string;
+      department: string;
+      visitCount: number;
+    }>();
+    const cleanVal = (v?: string) => (v && v !== "—" ? v.trim() : "");
+    for (const p of patients) {
+      const pid = normalizePatientIdInput(p.regId);
+      if (!pid) continue;
+      map.set(pid, {
+        patientId: p.regId,
+        name: p.name,
+        phone: cleanVal(p.phone),
+        fatherName: cleanVal(p.father) || cleanVal(p.parent),
+        age: cleanVal(p.age),
+        gender: cleanVal(p.gender) || "Male",
+        address: cleanVal(p.address),
+        reference: cleanVal(p.reference),
+        doctor: cleanVal(p.consultantDoctor) || doctors[0]?.name || DOCTORS[0].name,
+        department: cleanVal(p.service) || doctors[0]?.department || DOCTORS[0].department,
+        visitCount: Math.max(1, getNextVisitNumberForPatient(p.regId, p) - 1),
+      });
+    }
+    for (const a of appointments) {
+      const pid = normalizePatientIdInput(a.patientId);
+      if (!pid || map.has(pid)) continue;
+      map.set(pid, {
+        patientId: a.patientId || pid,
+        name: a.patientName,
+        phone: cleanVal(a.phone),
+        fatherName: cleanVal(a.father) || cleanVal(a.parentName),
+        age: cleanVal(a.age),
+        gender: cleanVal(a.gender) || "Male",
+        address: cleanVal(a.address),
+        reference: cleanVal(a.reference),
+        doctor: cleanVal(a.doctor) || doctors[0]?.name || DOCTORS[0].name,
+        department: cleanVal(a.department) || doctors[0]?.department || DOCTORS[0].department,
+        visitCount: Math.max(1, getNextVisitNumberForPatient(pid) - 1),
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => a.patientId.localeCompare(b.patientId));
+  };
+
+  const resetNewAptForm = () => {
+    setAddAptError("");
+    setAddAptLookupError("");
+    setNewApt({
+      patientId: "",
+      patientName: "",
+      age: "",
+      gender: "Male",
+      parentName: "",
+      phone: "",
+      address: "",
+      reference: "",
+      doctor: doctors[0]?.name || DOCTORS[0].name,
+      department: doctors[0]?.department || DOCTORS[0].department,
+      date: new Date().toISOString().split("T")[0],
+      timeSlot: "11:00 AM - 12:00 PM",
+      consultationType: "In-Person (Clinic Visit)",
+      status: "Pending",
+      nextAppointment: "",
+      nextAppointmentTime: "",
+      message: "Walk-in patient registration",
+    });
+  };
+
+  const openAddAppointmentModal = (opts?: {
+    mode?: "new" | "existing";
+    patient?: PatientRecord;
+    appointment?: AppointmentRecord;
+  }) => {
+    setAddAptError("");
+    setAddAptLookupError("");
+    const cleanVal = (v?: string) => (v && v !== "—" ? v.trim() : "");
+    const p = opts?.patient;
+    const a = opts?.appointment;
+    if (p || a) {
+      const pid = p?.regId || a?.patientId || "";
+      const nextVisitNum = getNextVisitNumberForPatient(pid, p);
+      setAddModalMode("existing");
+      setNewApt({
+        patientId: pid,
+        patientName: a?.patientName || p?.name || "",
+        age: cleanVal(a?.age) || cleanVal(p?.age),
+        gender: cleanVal(a?.gender) || cleanVal(p?.gender) || "Male",
+        parentName: cleanVal(a?.father) || cleanVal(a?.parentName) || cleanVal(p?.father) || cleanVal(p?.parent),
+        phone: cleanVal(a?.phone) || cleanVal(p?.phone),
+        address: cleanVal(a?.address) || cleanVal(p?.address),
+        reference: cleanVal(a?.reference) || cleanVal(p?.reference),
+        doctor: cleanVal(a?.doctor) || cleanVal(p?.consultantDoctor) || doctors[0]?.name || DOCTORS[0].name,
+        department: cleanVal(a?.department) || cleanVal(p?.service) || doctors[0]?.department || DOCTORS[0].department,
+        date: new Date().toISOString().split("T")[0],
+        timeSlot: "11:00 AM - 12:00 PM",
+        consultationType: a?.consultationType || "In-Person (Clinic Visit)",
+        status: "Confirmed",
+        nextAppointment: "",
+        nextAppointmentTime: "",
+        message: `Follow-up Visit #${nextVisitNum}`,
+      });
+    } else {
+      resetNewAptForm();
+      setAddModalMode(opts?.mode || "new");
+      if (opts?.mode === "existing") {
+        setNewApt((prev) => ({
+          ...prev,
+          status: "Confirmed",
+          message: "Follow-up appointment",
+        }));
+      }
+    }
+    setShowAddModal(true);
+  };
+
+  const handleAdminLookupByPatientId = (rawId: string) => {
+    const pid = normalizePatientIdInput(rawId);
+    if (!pid) {
+      setAddAptLookupError("Please enter or select a Patient ID (e.g. VK-P001).");
+      return;
+    }
+    const found = getKnownPatientsOptions().find(
+      (opt) => normalizePatientIdInput(opt.patientId) === pid
+    );
+    if (!found) {
+      setAddAptLookupError(`No patient found with Patient ID "${pid}".`);
+      return;
+    }
+    setAddAptLookupError("");
+    setAddAptError("");
+    setNewApt((prev) => ({
+      ...prev,
+      patientId: found.patientId,
+      patientName: found.name,
+      age: found.age || prev.age,
+      gender: found.gender || prev.gender,
+      parentName: found.fatherName || prev.parentName,
+      phone: found.phone || prev.phone,
+      address: found.address || prev.address,
+      reference: found.reference || prev.reference,
+      doctor: found.doctor || prev.doctor,
+      department: found.department || prev.department,
+      message: `Follow-up Visit #${found.visitCount + 1}`,
+    }));
+  };
+
   const handleCreateAppointment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newApt.patientName || !newApt.phone) return;
+    setAddAptError("");
+
+    const requestedPid =
+      addModalMode === "existing" ? normalizePatientIdInput(newApt.patientId) : "";
+    const patientName = newApt.patientName.trim();
+    const fatherVal = newApt.parentName.trim();
+    const ageStr = String(newApt.age || "").trim();
+    const ageNum = Number(ageStr);
+    const phoneVal = newApt.phone.trim();
+    const addressVal = newApt.address.trim();
+
+    if (addModalMode === "existing" && !requestedPid) {
+      setAddAptError("Please enter or select an existing Patient ID.");
+      return;
+    }
+    if (!patientName) {
+      setAddAptError("Patient full name is required.");
+      return;
+    }
+    if (!fatherVal) {
+      setAddAptError("Father name is required.");
+      return;
+    }
+    if (!ageStr || !Number.isFinite(ageNum) || ageNum < 1 || ageNum > 120) {
+      setAddAptError("Please enter a valid age (1–120 years).");
+      return;
+    }
+    if (!phoneVal) {
+      setAddAptError("Mobile number is required.");
+      return;
+    }
+    if (!newApt.date) {
+      setAddAptError("Consultation date is required.");
+      return;
+    }
+
+    const payload = {
+      ...newApt,
+      patientId: requestedPid || undefined,
+      patientName,
+      parentName: fatherVal,
+      father: fatherVal,
+      age: ageStr,
+      phone: normalizeTenDigitPhone(phoneVal) || phoneVal,
+      address: addressVal,
+      status: newApt.status || "Pending",
+    };
 
     let refId = "";
     let patientId = "";
+    let visitNumber = 1;
     let record: AppointmentRecord;
 
     try {
@@ -1205,33 +1467,44 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         ok: boolean;
         refId: string;
         patientId: string;
+        visitNumber?: number;
         appointment: AppointmentRecord;
       }>("/api/appointments", {
         method: "POST",
-        body: JSON.stringify({ ...newApt, status: "Pending" }),
+        body: JSON.stringify(payload),
       });
       refId = res.refId;
       patientId = res.patientId;
+      visitNumber = Number(res.visitNumber || res.appointment?.visitNumber || 1);
       record = res.appointment;
-    } catch {
-      const localRef = getNextApptRef(newApt.date);
+    } catch (err: any) {
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        setAddAptError(err.message);
+        return;
+      }
+
+      const localRef = getNextApptRef(payload.date);
       refId = localRef.refId;
-      patientId = getOrRegisterPatientId(newApt.patientName, newApt.phone, {
-        service: newApt.department,
-        date: newApt.date,
-        message: newApt.message,
-        age: newApt.age,
-        gender: newApt.gender,
-        parentName: newApt.parentName,
-        reference: newApt.reference,
-        register: false,
+      patientId = getOrRegisterPatientId(payload.patientName, payload.phone, {
+        patientId: requestedPid || undefined,
+        address: payload.address,
+        service: payload.department,
+        date: payload.date,
+        message: payload.message,
+        age: payload.age,
+        gender: payload.gender,
+        parentName: payload.parentName,
+        father: payload.father,
+        reference: payload.reference,
+        register: payload.status === "Confirmed",
       });
+      visitNumber = getNextVisitNumberForPatient(patientId);
       record = {
+        ...payload,
         id: refId,
         refId,
         patientId,
-        ...newApt,
-        status: "Pending",
+        visitNumber,
         createdAt: new Date().toISOString(),
       };
     }
@@ -1239,27 +1512,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     const updated = [record, ...appointments.filter((a) => a.id !== record.id)];
     setAppointments(updated);
     localStorage.setItem("vkare_appointments", JSON.stringify(updated));
-    refreshPatients(updated);
+    const nextPatients = refreshPatients(updated);
     window.dispatchEvent(new CustomEvent("vkare_appointments_updated"));
+    if (record.status === "Confirmed" && autoSaveExcelOnApprove) {
+      void saveApprovedToExcel(nextPatients, updated, { preferLinkedHandle: true });
+    }
     setShowAddModal(false);
-    setRefreshToast(`Walk-in appointment registered: ${refId} (Patient ID: ${patientId}).`);
-    setTimeout(() => setRefreshToast(""), 3500);
-    setNewApt({
-      patientName: "",
-      age: "",
-      gender: "Male",
-      parentName: "",
-      phone: "",
-      reference: "",
-      doctor: doctors[0]?.name || DOCTORS[0].name,
-      department: doctors[0]?.department || DOCTORS[0].department,
-      date: new Date().toISOString().split("T")[0],
-      timeSlot: "11:00 AM - 12:00 PM",
-      consultationType: "In-Person (Clinic Visit)",
-      nextAppointment: "",
-      nextAppointmentTime: "",
-      message: "Walk-in patient registration",
-    });
+    setRefreshToast(
+      `Appointment registered: ${refId} • Patient ID: ${patientId} (Visit #${visitNumber}).`
+    );
+    setTimeout(() => setRefreshToast(""), 4000);
+    resetNewAptForm();
   };
 
   const openAdminNextApptEditor = (opts: {
@@ -1382,16 +1645,36 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   };
 
   const exportToCSV = () => {
-    const headers = ["ID", "Patient Name", "Phone", "Reference By", "Doctor", "Date", "Time Slot", "Mode", "Status"];
+    const headers = [
+      "Appt Ref",
+      "Patient ID",
+      "Visit #",
+      "Patient Name",
+      "Father Name",
+      "Age",
+      "Phone",
+      "Address",
+      "Reference By",
+      "Doctor",
+      "Date",
+      "Time Slot",
+      "Mode",
+      "Status",
+    ];
     const rows = appointments.map((a) => [
       a.id,
-      `"${a.patientName}"`,
+      a.patientId || "",
+      a.visitNumber || 1,
+      `"${(a.patientName || "").replace(/"/g, '""')}"`,
+      `"${(a.father || a.parentName || "").replace(/"/g, '""')}"`,
+      a.age || "",
       a.phone,
-      `"${a.reference || ""}"`,
-      `"${a.doctor}"`,
+      `"${(a.address || "").replace(/"/g, '""')}"`,
+      `"${(a.reference || "").replace(/"/g, '""')}"`,
+      `"${(a.doctor || "").replace(/"/g, '""')}"`,
       a.date,
-      `"${a.timeSlot}"`,
-      `"${a.consultationType}"`,
+      `"${(a.timeSlot || "").replace(/"/g, '""')}"`,
+      `"${(a.consultationType || "").replace(/"/g, '""')}"`,
       a.status,
     ]);
     const csvContent =
@@ -2515,7 +2798,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </button>
 
                   <button
-                    onClick={() => setShowAddModal(true)}
+                    onClick={() => openAddAppointmentModal({ mode: "existing" })}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-[#087F8C] hover:bg-[#066570] px-3.5 py-1.5 rounded-xl transition-colors cursor-pointer shadow-xs"
+                    title="Add a patient's 2nd or above appointment using their Patient ID"
+                  >
+                    <History className="w-3.5 h-3.5" />
+                    <span>+ 2nd+ Appt (By ID)</span>
+                  </button>
+
+                  <button
+                    onClick={() => openAddAppointmentModal({ mode: "new" })}
                     className="inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-[#315C49] hover:bg-[#204033] px-3.5 py-1.5 rounded-xl transition-colors cursor-pointer shadow-xs"
                   >
                     <Plus className="w-3.5 h-3.5" />
@@ -2627,11 +2919,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           buildBookingAlertWhatsAppText({
                             refId: liveBookingAlert.id,
                             patientId: liveBookingAlert.patientId,
+                            visitNumber: Number(liveBookingAlert.visitNumber) || undefined,
                             patientName: liveBookingAlert.patientName,
                             age: liveBookingAlert.age,
                             gender: liveBookingAlert.gender,
-                            parentName: liveBookingAlert.parentName,
+                            parentName: liveBookingAlert.father || liveBookingAlert.parentName,
+                            father: liveBookingAlert.father || liveBookingAlert.parentName,
                             phone: liveBookingAlert.phone,
+                            address: liveBookingAlert.address,
                             email: liveBookingAlert.email,
                             reference: liveBookingAlert.reference,
                             doctor: liveBookingAlert.doctor,
@@ -2801,13 +3096,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       ) : (
                         filteredAppointments.map((apt, idx) => {
                           const patientIdDisplay = apt.patientId || formatPatientId(idx + 1);
+                          const samePatientApptCount = appointments.filter(
+                            (x) =>
+                              normalizePatientIdInput(x.patientId) ===
+                              normalizePatientIdInput(patientIdDisplay)
+                          ).length;
+                          const visitBadgeNum = Number(apt.visitNumber) || 0;
 
                           return (
                             <tr key={apt.id} className="hover:bg-[#F7F7F1]/50 transition-colors">
                               <td className="py-3.5 px-3 font-mono font-bold text-[#087F8C]">
-                                <span className="bg-[#E9F6F3] text-[#087F8C] px-2 py-0.5 rounded-md text-[11px] font-bold border border-[#B8E3DF] whitespace-nowrap">
-                                  {patientIdDisplay}
-                                </span>
+                                <div className="flex flex-col items-start gap-1">
+                                  <span className="bg-[#E9F6F3] text-[#087F8C] px-2 py-0.5 rounded-md text-[11px] font-bold border border-[#B8E3DF] whitespace-nowrap">
+                                    {patientIdDisplay}
+                                  </span>
+                                  {(visitBadgeNum >= 2 || samePatientApptCount >= 2) && (
+                                    <span className="text-[9px] font-sans font-bold text-[#123B66] bg-[#EAF5FC] px-1.5 py-0.5 rounded border border-[#D9EAF5] whitespace-nowrap">
+                                      {visitBadgeNum >= 1 ? `Visit #${visitBadgeNum}` : `${samePatientApptCount} visits`}
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td className="py-3.5 px-3 font-mono font-semibold text-[#123B66] text-[11px] whitespace-nowrap">
                                 {apt.id}
@@ -2965,6 +3273,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                       Re-Approve
                                     </button>
                                   )}
+
+                                  {/* Add 2nd+ Appointment using same Patient ID */}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openAddAppointmentModal({
+                                        appointment: { ...apt, patientId: patientIdDisplay },
+                                        mode: "existing",
+                                      })
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-[#E9F6F3] hover:bg-[#d0f0eb] text-[#087F8C] border border-[#B8E3DF] font-bold text-[10px] flex items-center gap-1 transition-colors cursor-pointer"
+                                    title={`Add next appointment (2nd+) for Patient ID ${patientIdDisplay}`}
+                                  >
+                                    <UserPlus className="w-3 h-3" />
+                                    <span>+Next</span>
+                                  </button>
 
                                   {/* View Details (Eye) */}
                                   <button
@@ -3155,20 +3479,39 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                 {p.nextAppointment && <Pencil className="w-2.5 h-2.5 opacity-60 flex-shrink-0" />}
                               </button>
                             </td>
-                            <td className="py-3 px-4 text-right">
-                              <button
-                                onClick={() => {
-                                  const match = appointments.find(
-                                    (a) => a.phone === p.phone || a.patientName.toLowerCase() === p.name.toLowerCase()
-                                  );
-                                  setSelectedPatientForDetails({ patient: p, appointment: match });
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EAF5FC] hover:bg-[#D9EAF5] text-[#123B66] text-xs font-semibold transition-colors cursor-pointer"
-                                title="View Patient Details"
-                              >
-                                <Eye className="w-3 h-3 text-[#2878B9]" />
-                                <span>Details</span>
-                              </button>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openAddAppointmentModal({
+                                      patient: p,
+                                      mode: "existing",
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#087F8C] hover:bg-[#066570] text-white text-[11px] font-bold transition-colors cursor-pointer"
+                                  title={`Book Visit #${getNextVisitNumberForPatient(p.regId, p)} for ${p.name} (${p.regId})`}
+                                >
+                                  <UserPlus className="w-3 h-3" />
+                                  <span>+Visit #{getNextVisitNumberForPatient(p.regId, p)}</span>
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    const match = appointments.find(
+                                      (a) =>
+                                        normalizePatientIdInput(a.patientId) === normalizePatientIdInput(p.regId) ||
+                                        a.phone === p.phone ||
+                                        a.patientName.toLowerCase() === p.name.toLowerCase()
+                                    );
+                                    setSelectedPatientForDetails({ patient: p, appointment: match });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EAF5FC] hover:bg-[#D9EAF5] text-[#123B66] text-xs font-semibold transition-colors cursor-pointer"
+                                  title="View Patient Details"
+                                >
+                                  <Eye className="w-3 h-3 text-[#2878B9]" />
+                                  <span>Details</span>
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         ))
@@ -4225,11 +4568,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             const deskAlertPayload = {
               refId: aptRefVal,
               patientId: patientIdVal,
+              visitNumber: Number(apt?.visitNumber) || undefined,
               patientName: patientNameVal,
               age: apt?.age || pat?.age,
               gender: apt?.gender || pat?.gender,
-              parentName: apt?.parentName || pat?.parent,
+              parentName: apt?.father || apt?.parentName || pat?.father || pat?.parent,
+              father: apt?.father || apt?.parentName || pat?.father || pat?.parent,
               phone: phoneVal,
+              address: apt?.address || pat?.address,
               email: apt?.email || pat?.email,
               reference: refByVal,
               doctor: doctorVal,
@@ -4239,6 +4585,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               consultationType: modeVal,
               message: apt?.message || pat?.notes,
             };
+            const patientVisitHistory = getPatientAppointmentsHistory(patientIdVal);
+            const nextVisitNumForModal = getNextVisitNumberForPatient(patientIdVal, pat);
             const whatsappDeskText = encodeURIComponent(buildBookingAlertWhatsAppText(deskAlertPayload));
             const smsDoctorDeskBody = buildBookingAlertSmsText(deskAlertPayload);
 
@@ -4364,9 +4712,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </span>
                         </div>
                         <div>
-                          <span className="text-[10px] text-[#102E28]/60 block">Parent / Guardian</span>
+                          <span className="text-[10px] text-[#102E28]/60 block">Father Name</span>
                           <span className="font-semibold text-[#102E28]">
-                            {apt?.parentName || pat?.parent || "Not specified"}
+                            {apt?.father || apt?.parentName || pat?.father || pat?.parent || "Not specified"}
                           </span>
                         </div>
                         <div>
@@ -4381,16 +4729,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </div>
                         </div>
                         <div>
-                          <span className="text-[10px] text-[#102E28]/60 block">Email Address</span>
-                          {(apt?.email || pat?.email) ? (
-                            <a
-                              href={`mailto:${apt?.email || pat?.email}`}
-                              className="font-medium text-[#2878B9] hover:underline break-all"
-                            >
-                              {apt?.email || pat?.email}
-                            </a>
-                          ) : (
-                            <span className="font-medium text-[#102E28]/60">Not provided</span>
+                          <span className="text-[10px] text-[#102E28]/60 block">Address</span>
+                          <span className="font-medium text-[#102E28] break-words">
+                            {apt?.address || pat?.address || "Not provided"}
+                          </span>
+                          {(apt?.email || pat?.email) && (
+                            <span className="block text-[10px] text-[#2878B9] break-all mt-0.5">
+                              Email: {apt?.email || pat?.email}
+                            </span>
                           )}
                         </div>
                         <div className="col-span-2">
@@ -4400,6 +4746,65 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </span>
                         </div>
                       </div>
+                    </div>
+
+                    {/* Visit History & Add 2nd+ Appointment for Same Patient ID */}
+                    <div className="bg-[#E9F6F3]/70 p-4 rounded-2xl border border-[#B8E3DF] space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="font-bold text-xs uppercase tracking-wider text-[#087F8C] flex items-center gap-1.5">
+                          <History className="w-3.5 h-3.5" />
+                          <span>Appointment History ({patientIdVal} • {patientVisitHistory.length})</span>
+                        </h4>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedPatientForDetails(null);
+                            openAddAppointmentModal({
+                              patient: pat,
+                              appointment: apt ? { ...apt, patientId: patientIdVal } : undefined,
+                              mode: "existing",
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#087F8C] hover:bg-[#066570] text-white text-[11px] font-bold cursor-pointer transition-colors"
+                        >
+                          <UserPlus className="w-3 h-3" />
+                          <span>+ Book Visit #{nextVisitNumForModal}</span>
+                        </button>
+                      </div>
+                      {patientVisitHistory.length === 0 ? (
+                        <p className="text-[11px] text-[#102E28]/60">No prior visits recorded yet.</p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                          {patientVisitHistory.map((h, idx) => (
+                            <div
+                              key={h.id}
+                              className="bg-white rounded-xl px-3 py-2 border border-[#D9EAF5] flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                            >
+                              <div>
+                                <span className="font-mono font-bold text-[#087F8C] mr-1.5">
+                                  Visit #{h.visitNumber || patientVisitHistory.length - idx}
+                                </span>
+                                <span className="font-semibold text-[#102E28]">{h.date}</span>
+                                <span className="text-[#102E28]/60"> • {h.timeSlot}</span>
+                                <div className="text-[10px] text-[#102E28]/60">{h.doctor}</div>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  h.status === "Confirmed"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : h.status === "Completed"
+                                    ? "bg-blue-100 text-blue-800"
+                                    : h.status === "Cancelled"
+                                    ? "bg-red-100 text-red-800"
+                                    : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {h.status}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     {/* Clinical & Appointment Details */}
@@ -4683,42 +5088,199 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             );
           })()}
 
-          {/* New Walk-in Appointment Modal */}
-          {showAddModal && (
+          {/* New Walk-in / 2nd+ Appointment by Patient ID Modal */}
+          {showAddModal && (() => {
+            const knownOptions = getKnownPatientsOptions();
+            const activeMatch =
+              addModalMode === "existing" && normalizePatientIdInput(newApt.patientId)
+                ? knownOptions.find(
+                    (opt) =>
+                      normalizePatientIdInput(opt.patientId) ===
+                      normalizePatientIdInput(newApt.patientId)
+                  )
+                : undefined;
+            const activeHistory = activeMatch
+              ? getPatientAppointmentsHistory(activeMatch.patientId)
+              : [];
+
+            return (
             <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
-              <div className="bg-white rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl border border-[#E4EDE5] relative">
+              <div className="bg-white rounded-3xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-6 shadow-2xl border border-[#E4EDE5] relative">
                 <button
+                  type="button"
                   onClick={() => setShowAddModal(false)}
-                  className="absolute top-4 right-4 p-1.5 rounded-full text-[#102E28]/60 hover:text-[#102E28]"
+                  aria-label="Close add appointment dialog"
+                  className="absolute top-4 right-4 p-1.5 rounded-full text-[#102E28]/60 hover:text-[#102E28] cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
 
                 <h3 className="font-serif font-bold text-xl text-[#102E28] mb-1">
-                  Add Walk-In Patient
+                  {addModalMode === "existing"
+                    ? "Add 2nd+ Appointment by Patient ID"
+                    : "Add Walk-In Appointment"}
                 </h3>
-                <p className="text-xs text-[#102E28]/60 mb-5">
-                  Register in-clinic reception consultation
+                <p className="text-xs text-[#102E28]/60 mb-4">
+                  {addModalMode === "existing"
+                    ? "Link this appointment to an existing Patient ID so visit count and history stay together"
+                    : "Register in-clinic reception consultation (Name, Father Name, Age, Phone required)"}
                 </p>
 
+                {/* New vs Existing Patient ID Toggle */}
+                <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#F7F7F1] border border-[#E4EDE5] mb-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddModalMode("new");
+                      setAddAptError("");
+                      setAddAptLookupError("");
+                      setNewApt((prev) => ({
+                        ...prev,
+                        patientId: "",
+                        status: "Pending",
+                        message: "Walk-in patient registration",
+                      }));
+                    }}
+                    className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      addModalMode === "new"
+                        ? "bg-[#315C49] text-white shadow-xs"
+                        : "text-[#102E28]/70 hover:bg-white"
+                    }`}
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>New Patient</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddModalMode("existing");
+                      setAddAptError("");
+                      setAddAptLookupError("");
+                      setNewApt((prev) => ({
+                        ...prev,
+                        status: "Confirmed",
+                        message: "Follow-up appointment",
+                      }));
+                    }}
+                    className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      addModalMode === "existing"
+                        ? "bg-[#087F8C] text-white shadow-xs"
+                        : "text-[#102E28]/70 hover:bg-white"
+                    }`}
+                  >
+                    <History className="w-3.5 h-3.5" />
+                    <span>Existing Patient (ID)</span>
+                  </button>
+                </div>
+
+                {addModalMode === "existing" && (
+                  <div className="mb-4 p-3.5 rounded-2xl bg-[#E9F6F3] border border-[#B8E3DF] space-y-2.5 text-xs">
+                    <div>
+                      <label className="block font-bold text-[#087F8C] mb-1">
+                        Select Registered Patient
+                      </label>
+                      <select
+                        value={activeMatch?.patientId || ""}
+                        onChange={(e) => {
+                          if (e.target.value) handleAdminLookupByPatientId(e.target.value);
+                        }}
+                        className="w-full px-3 py-2 rounded-xl border border-[#B8E3DF] bg-white text-xs text-[#102E28] focus:outline-none focus:border-[#087F8C]"
+                      >
+                        <option value="">— Choose patient by ID —</option>
+                        {knownOptions.map((opt) => (
+                          <option key={opt.patientId} value={opt.patientId}>
+                            {opt.patientId} — {opt.name} ({opt.phone || "No Phone"}) • {opt.visitCount} visit{opt.visitCount === 1 ? "" : "s"}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        placeholder="Or type Patient ID (e.g. VK-P001)"
+                        value={newApt.patientId}
+                        onChange={(e) => {
+                          setNewApt({
+                            ...newApt,
+                            patientId: e.target.value.toUpperCase().replace(/\s+/g, ""),
+                          });
+                          setAddAptLookupError("");
+                        }}
+                        className="flex-1 px-3 py-2 rounded-xl border border-[#B8E3DF] bg-white font-mono uppercase text-xs text-[#123B66] focus:outline-none focus:border-[#087F8C]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleAdminLookupByPatientId(newApt.patientId)}
+                        className="px-3.5 py-2 rounded-xl bg-[#087F8C] hover:bg-[#066570] text-white font-bold text-xs cursor-pointer flex items-center gap-1"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                        <span>Load</span>
+                      </button>
+                    </div>
+
+                    {addAptLookupError && (
+                      <p className="text-[11px] text-red-700 font-medium">{addAptLookupError}</p>
+                    )}
+
+                    {activeMatch && (
+                      <div className="bg-white rounded-xl p-2.5 border border-emerald-200 text-[11px] space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5 font-bold text-emerald-950">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>{activeMatch.name}</span>
+                          <span className="font-mono text-[#087F8C]">{activeMatch.patientId}</span>
+                          <span className="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full text-[10px]">
+                            Will add as Visit #{activeMatch.visitCount + 1}
+                          </span>
+                        </div>
+                        {activeHistory.length > 0 && (
+                          <div className="text-[10px] text-[#102E28]/65">
+                            Latest visit: {activeHistory[0].date} ({activeHistory[0].timeSlot}) — {activeHistory[0].doctor}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <form onSubmit={handleCreateAppointment} className="space-y-3.5 text-xs">
-                  <div>
-                    <label className="block font-semibold mb-1">Patient Full Name</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Enter patient's full name"
-                      value={newApt.patientName}
-                      onChange={(e) => setNewApt({ ...newApt, patientName: e.target.value })}
-                      className={inputCls}
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block font-semibold mb-1">
+                        Patient Full Name <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Enter patient's full name"
+                        value={newApt.patientName}
+                        onChange={(e) => setNewApt({ ...newApt, patientName: e.target.value })}
+                        className={inputCls}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">
+                        Father Name <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Enter father's name"
+                        value={newApt.parentName}
+                        onChange={(e) => setNewApt({ ...newApt, parentName: e.target.value })}
+                        className={inputCls}
+                      />
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block font-semibold mb-1">Age (years)</label>
+                      <label className="block font-semibold mb-1">
+                        Age (years) <span className="text-red-500">*</span>
+                      </label>
                       <input
                         type="number"
+                        required
                         placeholder="e.g. 28"
                         min="1"
                         max="120"
@@ -4741,19 +5303,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block font-semibold mb-1">Parent / Guardian Name (optional)</label>
-                    <input
-                      type="text"
-                      placeholder="Father / Mother / Guardian"
-                      value={newApt.parentName}
-                      onChange={(e) => setNewApt({ ...newApt, parentName: e.target.value })}
-                      className={inputCls}
-                    />
-                  </div>
-
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block font-semibold mb-1">Mobile Number</label>
+                      <label className="block font-semibold mb-1">
+                        Mobile Number <span className="text-red-500">*</span>
+                      </label>
                       <input
                         type="tel"
                         required
@@ -4763,41 +5317,76 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         className={inputCls}
                       />
                     </div>
+                    <div>
+                      <label className="block font-semibold mb-1 flex items-center gap-1">
+                        <MapPin className="w-3 h-3 text-[#315C49]" />
+                        <span>Address (optional)</span>
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Street, Area, City"
+                        value={newApt.address}
+                        onChange={(e) => setNewApt({ ...newApt, address: e.target.value })}
+                        className={inputCls}
+                      />
+                    </div>
+                  </div>
 
-                    <ReferenceByField
-                      compact
-                      idPrefix="walkin"
-                      value={newApt.reference}
-                      onChange={(val) => setNewApt({ ...newApt, reference: val })}
-                    />
+                  <ReferenceByField
+                    compact
+                    idPrefix="walkin"
+                    value={newApt.reference}
+                    onChange={(val) => setNewApt({ ...newApt, reference: val })}
+                  />
 
-                  <div>
-                    <label className="block font-semibold mb-1">Doctor</label>
-                    <select
-                      value={newApt.doctor}
-                      onChange={(e) => {
-                        const doc = doctors.find((d) => d.name === e.target.value);
-                        setNewApt({
-                          ...newApt,
-                          doctor: e.target.value,
-                          department: doc?.department || newApt.department,
-                        });
-                      }}
-                      className={inputCls}
-                    >
-                      {doctors.map((d) => (
-                        <option key={d.id} value={d.name}>
-                          {d.name} ({d.department})
-                        </option>
-                      ))}
-                    </select>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block font-semibold mb-1">Doctor</label>
+                      <select
+                        value={newApt.doctor}
+                        onChange={(e) => {
+                          const doc = doctors.find((d) => d.name === e.target.value);
+                          setNewApt({
+                            ...newApt,
+                            doctor: e.target.value,
+                            department: doc?.department || newApt.department,
+                          });
+                        }}
+                        className={inputCls}
+                      >
+                        {doctors.map((d) => (
+                          <option key={d.id} value={d.name}>
+                            {d.name} ({d.department})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">Approval Status</label>
+                      <select
+                        value={newApt.status}
+                        onChange={(e) =>
+                          setNewApt({
+                            ...newApt,
+                            status: e.target.value as "Pending" | "Confirmed",
+                          })
+                        }
+                        className={inputCls}
+                      >
+                        <option value="Confirmed">Confirmed &amp; Approved</option>
+                        <option value="Pending">Pending Approval</option>
+                      </select>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block font-semibold mb-1">Date</label>
+                      <label className="block font-semibold mb-1">
+                        Date <span className="text-red-500">*</span>
+                      </label>
                       <input
                         type="date"
+                        required
                         value={newApt.date}
                         onChange={(e) => setNewApt({ ...newApt, date: e.target.value })}
                         className={inputCls}
@@ -4811,6 +5400,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         className={inputCls}
                       >
                         <option value="10:00 AM - 11:30 AM">10:00 AM - 11:30 AM</option>
+                        <option value="11:00 AM - 12:00 PM">11:00 AM - 12:00 PM</option>
                         <option value="11:30 AM - 01:00 PM">11:30 AM - 01:00 PM</option>
                         <option value="02:30 PM - 04:30 PM">02:30 PM - 04:30 PM</option>
                         <option value="05:00 PM - 06:30 PM">05:00 PM - 06:30 PM</option>
@@ -4821,7 +5411,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <div className="p-3 rounded-2xl bg-[#E4EDE5]/50 border border-[#315C49]/20 space-y-2">
                     <div className="flex items-center gap-1.5 font-bold text-[#315C49]">
                       <CalendarClock className="w-3.5 h-3.5" />
-                      <span>Next Appointment (Optional)</span>
+                      <span>Next Follow-up Date (Optional)</span>
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <div>
@@ -4851,25 +5441,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </div>
                   </div>
 
+                  {addAptError && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold flex items-start gap-2"
+                    >
+                      <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                      <span>{addAptError}</span>
+                    </div>
+                  )}
+
                   <div className="pt-2 flex items-center justify-end gap-2">
                     <button
                       type="button"
                       onClick={() => setShowAddModal(false)}
-                      className="px-4 py-2 rounded-xl border border-[#E4EDE5] text-[#102E28]/70"
+                      className="px-4 py-2 rounded-xl border border-[#E4EDE5] text-[#102E28]/70 cursor-pointer"
                     >
                       Cancel
                     </button>
                     <button
                       type="submit"
-                      className="px-5 py-2 rounded-xl bg-[#315C49] text-white font-medium"
+                      className={`px-5 py-2 rounded-xl text-white font-semibold cursor-pointer ${
+                        addModalMode === "existing"
+                          ? "bg-[#087F8C] hover:bg-[#066570]"
+                          : "bg-[#315C49] hover:bg-[#204033]"
+                      }`}
                     >
-                      Save Walk-in
+                      {addModalMode === "existing" && activeMatch
+                        ? `Save Visit #${activeMatch.visitCount + 1} (${activeMatch.patientId})`
+                        : "Save Appointment"}
                     </button>
                   </div>
                 </form>
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {/* ─── Doctor Edit/Add Modal ─────────────────────────────────────────── */}
           {showDoctorModal && (
